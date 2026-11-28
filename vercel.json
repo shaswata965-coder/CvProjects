@@ -1,20 +1,31 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "installCommand": "cd phonelens && npm ci",
-  "buildCommand": "cd phonelens && npm run build",
-  "outputDirectory": "phonelens/dist",
+  "installCommand": "if [ -d phonelens ]; then cd phonelens; fi && npm ci",
+  "buildCommand": "if [ -d phonelens ]; then cd phonelens && npm run build -- --outDir ../dist; else npm run build; fi",
+  "outputDirectory": "dist",
   "framework": null,
   "headers": [
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "Cross-Origin-Opener-Policy", "value": "same-origin" },
-        { "key": "Cross-Origin-Embedder-Policy", "value": "require-corp" }
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "same-origin"
+        },
+        {
+          "key": "Cross-Origin-Embedder-Policy",
+          "value": "require-corp"
+        }
       ]
     },
     {
       "source": "/models/(.*).part",
-      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
     }
   ]
 }
