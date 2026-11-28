@@ -125,7 +125,25 @@ npm run dev          # http://localhost:5173 — camera works on localhost
 
 Debug overrides: `?device=wasm|webgpu`, `?threads=N`, `?detector=cpu|gpu`. <kbd>Space</kbd> freezes a frame.
 
-The first visit downloads ~130 MB (model + runtimes). The model is then cached in the browser.
+### Models are downloaded once, with your permission
+
+On the first visit PhoneLens **asks before downloading anything heavy**: a dialog lists what it needs
+(the 114 MB vision model plus ≈ 18 MB of phone detector and runtimes) and nothing is fetched until you
+agree. *Start camera* and *Use a photo* ask too, if you said "Not now".
+
+After that everything stays **on the device**:
+
+- the vision model goes into Cache Storage, and the browser is asked to protect it from automatic
+  clean-up (`navigator.storage.persist()`);
+- a service worker (`public/sw.js`) keeps the detector, WebAssembly runtimes and app files, serving them
+  without network requests;
+- the fastest backend (WebGPU or WASM) is remembered, so later starts skip the benchmark.
+
+Later visits download nothing and work offline. In a three-visit test, the second visit made no network
+requests for models or runtimes, and the third, with the network switched off, still recognised a photo.
+The start screen shows what is stored, with a **Remove** link. When the model is updated, the old version
+is deleted automatically. The runtime lives under a versioned path (`ort/<version>/`), so a library
+upgrade never mixes old and new files.
 
 ## Deploy
 
@@ -134,7 +152,7 @@ It's a static site (`npm run build` → `dist/`).
 - **Vercel:** import the repository. The root `vercel.json` builds `phonelens/` and sets the
   cross-origin-isolation headers. Nothing to configure.
 - **GitHub Pages:** *Settings → Pages → Source: GitHub Actions*; `.github/workflows/phonelens-pages.yml`
-  deploys on every push to `main`. The first load reloads once while `coi.js` enables isolation.
+  deploys on every push to `main`. The first load reloads once while the service worker enables isolation.
 
 ## Re-export the model, edit the catalogue, re-run the benchmark
 
@@ -159,7 +177,8 @@ phonelens/
   scripts/                   export_model.py · build_prototypes.py · benchmark.py (Python, offline)
   public/models/             SigLIP2 ONNX parts + model.json; EfficientDet-Lite0
   public/embeddings/         text prototypes (.bin) + metadata and t-SNE layout (.json)
-  public/coi.js              cross-origin isolation for hosts without custom headers
+  public/sw.js               service worker: keeps models/runtimes on the device, offline start, cross-origin isolation
+  public/coi.js              registers it (and reloads once where isolation needs the worker)
   src/lib/                   camera, detector, ONNX worker, preprocessing, classifier, trainer, scanner loop
   src/viz/                   camera overlay, pipeline strip, "inside the model" cards, training studio
 ```

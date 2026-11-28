@@ -11,6 +11,19 @@ import { Detector } from './lib/detector';
 import { Encoder } from './lib/encoder';
 import { loadModelConfig } from './lib/model';
 import { Preprocessor } from './lib/preprocess';
+import {
+  forgetBackend,
+  giveConsent,
+  hasConsent,
+  isPersisted,
+  persist,
+  rememberBackend,
+  rememberedBackend,
+  removeStored,
+  storedParts,
+  storeLoadedFiles,
+  usage,
+} from './lib/storage';
 import { Scanner, type ScoreEvent } from './lib/scanner';
 import { FrameSource } from './lib/source';
 import { Trainer } from './lib/trainer';
@@ -94,27 +107,25 @@ function toast(msg: string) {
   toastTimer = window.setTimeout(() => el!.classList.remove('show'), 2600);
 }
 
-async function boot() {
-  // Kick off both model downloads immediately, in parallel.
-  setLoader('detector', null);
-  setLoader('encoder', 0);
-  encoder.onProgress = (loaded, total, stage) =>
-    stage === 'compiling'
-      ? setLoader('encoder', null, 'preparing…')
-      : setLoader('encoder', loaded / total, `${(loaded / 1e6).toFixed(0)} / ${(total / 1e6).toFixed(0)} MB`);
-  const detectorReady = detector
-    .init(forceDelegate)
-    .then(() => {
-      setLoader('detector', 1, 'ready');
-      setPill('detector', 'ready', `Detector · ${detector.delegate}`);
-    })
-    .catch((e) => {
-      console.error(e);
-      setLoader('detector', 0, 'failed');
-      setPill('detector', 'error', 'Detector failed');
-      showError(`The phone detector could not load (${e?.message ?? e}). You can still use “Centre” mode.`);
-    });
+/** Runtimes + phone detector, compressed (the vision model's size comes from model.json). */
+const EXTRAS_MB = 18;
+const mb = (bytes: number) => `${Math.round(bytes / 1e6)} MB`;
 
+/** The permission dialog shown before anything heavy is downloaded. */
+function askConsent(modelBytes: number): Promise<boolean> {
+  const dialog = $('consent') as HTMLDialogElement;
+  $('cs-model').textContent = mb(modelBytes);
+  $('cs-total').textContent = `≈ ${Math.round(modelBytes / 1e6 + EXTRAS_MB)} MB`;
+  void usage().then((u) => {
+    $('cs-free').textContent = u && u.quota ? `This browser lets the site store up to ${(u.quota / 1e9).toFixed(1)} GB.` : '';
+  });
+  if (dialog.open) return new Promise((r) => dialog.addEventListener('close', () => r(dialog.returnValue === 'yes'), { once: true }));
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((r) => dialog.addEventListener('close', () => r(dialog.returnValue === 'yes'), { once: true }));
+}
+
+async function boot() {
   let classifier: Classifier;
   let cfg: Awaited<ReturnType<typeof loadModelConfig>>;
   try {
@@ -127,6 +138,90 @@ async function boot() {
   $('load-encoder').querySelector('span')!.textContent = `Vision transformer · ${label} (${(cfg.bytes / 1e6).toFixed(0)} MB, open weights)`;
   setPill('encoder', 'loading', label);
 
+  // ── models: downloaded once, with permission, then kept on this device ──
+  const renderStorage = async () => {
+    const n = await storedParts(MODEL_BASE, cfg);
+    const note = $('storage-note');
+    if (n === cfg.parts.length) {
+      const [u, kept] = await Promise.all([usage(), isPersisted()]);
+      note.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4 10-10" /></svg>
+        Models stored on this device${u ? ` (${mb(u.usage)})` : ''}${kept ? ', protected from automatic clean-up' : ''}. Later visits don't download them again.
+        <button type="button" class="linkish" id="btn-remove">Remove</button>`;
+      $('btn-remove').onclick = async () => {
+        if (!confirm('Remove the downloaded models from this device? They will be downloaded again next time, after asking you.')) return;
+        await removeStored(MODEL_ID);
+        location.reload();
+      };
+    } else {
+      note.innerHTML = n
+        ? `${n} of ${cfg.parts.length} model parts stored; the rest will download.`
+        : `Nothing downloaded yet. The models (≈ ${Math.round(cfg.bytes / 1e6 + EXTRAS_MB)} MB) are fetched once, after you agree, then kept on this device.`;
+    }
+  };
+  const alreadyStored = (await storedParts(MODEL_BASE, cfg)) === cfg.parts.length;
+  let detectorReady: Promise<void> = Promise.resolve();
+  let modelsStarted: Promise<void> | null = null;
+  const loadModels = () =>
+    (modelsStarted ??= (async () => {
+      giveConsent(MODEL_ID);
+      $('btn-download').hidden = true;
+      void persist().then(() => renderStorage());
+      setLoader('detector', null);
+      setLoader('encoder', alreadyStored ? null : 0, alreadyStored ? 'on this device' : undefined);
+      encoder.onProgress = (loaded, total, stage, cached) =>
+        stage === 'compiling'
+          ? setLoader('encoder', null, 'starting…')
+          : cached
+            ? setLoader('encoder', loaded / total, 'reading from this device')
+            : setLoader('encoder', loaded / total, `${(loaded / 1e6).toFixed(0)} / ${(total / 1e6).toFixed(0)} MB`);
+      detectorReady = detector
+        .init(forceDelegate)
+        .then(() => {
+          setLoader('detector', 1, 'ready');
+          setPill('detector', 'ready', `Detector · ${detector.delegate}`);
+        })
+        .catch((e) => {
+          console.error(e);
+          setLoader('detector', 0, 'failed');
+          setPill('detector', 'error', 'Detector failed');
+          showError(`The phone detector could not load (${e?.message ?? e}). You can still use “Centre” mode.`);
+        });
+      // reuse the backend that was fastest last time instead of benchmarking again
+      const remembered = forceDevice ?? rememberedBackend(MODEL_ID);
+      const encoderReady = encoder
+        .init(MODEL_BASE, cfg, remembered, forceThreads)
+        .catch((e) => {
+          if (!remembered || forceDevice) throw e;
+          forgetBackend(MODEL_ID);
+          return encoder.init(MODEL_BASE, cfg, null, forceThreads);
+        })
+        .then((info) => {
+          if (!forceDevice) rememberBackend(MODEL_ID, info.device);
+          const where = info.device === 'webgpu' ? 'WebGPU' : `WASM ×${info.threads}`;
+          setLoader('encoder', 1, `ready · ${where}`);
+          setPill('encoder', 'ready', `${label} · ${where}`);
+          insight.setEncoderInfo(info.device, info.threads);
+        })
+        .catch((e) => {
+          console.error(e);
+          setLoader('encoder', 0, 'failed');
+          setPill('encoder', 'error', 'Model failed');
+          showError(`The vision model could not load (${e?.message ?? e}).`);
+        });
+      await Promise.all([detectorReady, encoderReady]);
+      void storeLoadedFiles();
+      void renderStorage();
+    })());
+  /** Make sure the models are (being) loaded, asking first if they were never downloaded. */
+  const ensureModels = async () => {
+    if (modelsStarted) return true;
+    if (alreadyStored || hasConsent(MODEL_ID) || (await askConsent(cfg.bytes))) {
+      void loadModels();
+      return true;
+    }
+    return false;
+  };
+
   const pre = new Preprocessor(cfg);
   const trainer = new Trainer(classifier);
   const scanner = new Scanner(source, detector, encoder, classifier, pre, trainer);
@@ -134,20 +229,18 @@ async function boot() {
   const studio = new TrainingStudio(trainer, scanner, source, classifier, () => insight.updateTraining());
   const overlay = new Overlay($('overlay') as HTMLCanvasElement, source, scanner);
 
-  encoder
-    .init(MODEL_BASE, cfg, forceDevice, forceThreads)
-    .then((info) => {
-      const where = info.device === 'webgpu' ? 'WebGPU' : `WASM ×${info.threads}`;
-      setLoader('encoder', 1, `ready · ${where}`);
-      setPill('encoder', 'ready', `${label} · ${where}`);
-      insight.setEncoderInfo(info.device, info.threads);
-    })
-    .catch((e) => {
-      console.error(e);
-      setLoader('encoder', 0, 'failed');
-      setPill('encoder', 'error', 'Model failed');
-      showError(`The vision model could not load (${e?.message ?? e}).`);
-    });
+  void renderStorage();
+  if (alreadyStored || hasConsent(MODEL_ID)) void loadModels();
+  else {
+    // first visit: nothing heavy is fetched until the user agrees
+    setLoader('detector', 0, 'not downloaded');
+    setLoader('encoder', 0, 'not downloaded');
+    setPill('detector', 'loading', 'Detector · waiting');
+    setPill('encoder', 'loading', `${label} · waiting`);
+    $('btn-download').hidden = false;
+    $('btn-download').onclick = () => void ensureModels();
+    setTimeout(() => void ensureModels(), 500);
+  }
 
   // ── result card ───────────────────────────────────────────────────────────
   const field = (id: string, value: string, p: number | null, sub: string) => {
@@ -211,6 +304,10 @@ async function boot() {
 
   $('btn-start').addEventListener('click', async () => {
     startError.hidden = true;
+    if (!(await ensureModels())) {
+      showError('PhoneLens needs its models on this device to recognise phones. Press “Download models” when you are ready.');
+      return;
+    }
     try {
       await source.startCamera('environment');
       begin();
@@ -228,8 +325,12 @@ async function boot() {
   });
 
   const fileInput = $('file') as HTMLInputElement;
-  $('btn-start-file').addEventListener('click', () => fileInput.click());
-  $('btn-file').addEventListener('click', () => fileInput.click());
+  const pickFile = async () => {
+    if (await ensureModels()) fileInput.click();
+    else showError('PhoneLens needs its models on this device to recognise phones. Press “Download models” when you are ready.');
+  };
+  $('btn-start-file').addEventListener('click', () => void pickFile());
+  $('btn-file').addEventListener('click', () => void pickFile());
   fileInput.addEventListener('change', async () => {
     const f = fileInput.files?.[0];
     if (!f) return;
@@ -297,7 +398,6 @@ async function boot() {
   };
   requestAnimationFrame(loop);
   renderResult(null);
-  await detectorReady;
 }
 
 void boot();

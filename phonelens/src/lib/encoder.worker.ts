@@ -44,7 +44,18 @@ async function fetchModel(base: string, c: ModelConfig): Promise<Uint8Array> {
     if (!cached && cache) await cache.put(url, res).catch(() => {});
   }
   if (offset !== c.bytes) throw new Error('Model download was incomplete');
+  if (cache) void prune(cache, base, c);
   return out;
+}
+
+/** Remove parts of older model versions so updates don't pile up on the device. */
+async function prune(cache: Cache, base: string, c: ModelConfig) {
+  try {
+    const keep = new Set(c.parts.map((p) => new URL(p, base).href));
+    for (const req of await cache.keys()) if (/\/models\/[^/]+\/[^/]+\.part$/.test(new URL(req.url).pathname) && !keep.has(req.url)) await cache.delete(req);
+  } catch {
+    /* ignore */
+  }
 }
 
 async function gpuOk() {

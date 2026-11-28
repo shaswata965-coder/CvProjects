@@ -1832,3 +1832,118 @@ em.todo {
     grid-template-columns: auto minmax(0, 1fr);
   }
 }
+
+/* ─── Model storage: permission dialog + note ────────────────────────────── */
+.consent {
+  width: min(440px, calc(100vw - 24px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+}
+.consent::backdrop {
+  background: rgba(42, 35, 66, 0.32);
+  backdrop-filter: blur(4px);
+}
+.consent-inner {
+  padding: 22px 22px 18px;
+}
+.consent-art {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--p-100), var(--g-100));
+  margin-bottom: 10px;
+}
+.consent-art svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--p-600);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.consent h3 {
+  margin: 0 0 6px;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.consent p {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.consent-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--p-50);
+  border: 1px solid var(--p-100);
+}
+.consent-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.consent-list b {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.consent-list .total {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--p-200);
+  font-weight: 700;
+}
+.consent-free {
+  font-size: 12px !important;
+  color: var(--muted) !important;
+}
+.consent-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+#btn-download {
+  justify-self: center;
+  margin-top: 2px;
+}
+.storage-note {
+  margin: 4px 0 0 !important;
+  max-width: none !important;
+  font-size: 12px !important;
+  color: var(--ink-2) !important;
+  text-align: left;
+  line-height: 1.5;
+}
+.storage-note svg {
+  display: inline-block;
+  vertical-align: -3px;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--g-600);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.linkish {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--p-600);
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}

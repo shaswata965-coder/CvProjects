@@ -99,6 +99,8 @@
               <div class="loaders">
                 <div class="loader" id="load-detector"><span>Phone detector · EfficientDet-Lite0</span><b>…</b><i></i></div>
                 <div class="loader" id="load-encoder"><span>Vision model</span><b>…</b><i></i></div>
+                <button class="btn btn-soft small" id="btn-download" type="button" hidden>Download models</button>
+                <p class="storage-note" id="storage-note"></p>
               </div>
               <p class="error" id="start-error" role="alert" hidden></p>
             </div>
@@ -372,6 +374,30 @@
       </div>
     </section>
 
+
+    <dialog id="consent" class="consent" aria-labelledby="cs-title">
+      <form method="dialog" class="consent-inner">
+        <div class="consent-art" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5" /><path d="M5 19h14" /></svg>
+        </div>
+        <h3 id="cs-title">Download the recognition models?</h3>
+        <p>PhoneLens recognises phones entirely on this device. For that it needs its models, downloaded once:</p>
+        <ul class="consent-list">
+          <li><span>SigLIP2 B/16 vision transformer (open weights)</span><b id="cs-model">—</b></li>
+          <li><span>Phone detector + WebAssembly runtimes</span><b>≈ 18 MB</b></li>
+          <li class="total"><span>Total download</span><b id="cs-total">—</b></li>
+        </ul>
+        <p>
+          They are <b>kept on this device</b>, so later visits start without downloading anything, even offline. Your browser
+          may ask whether the site can store data. Wi-Fi recommended. You can remove them any time.
+        </p>
+        <p class="consent-free" id="cs-free"></p>
+        <div class="consent-actions">
+          <button class="btn btn-ghost" value="no">Not now</button>
+          <button class="btn btn-primary" value="yes" autofocus>Download and keep</button>
+        </div>
+      </form>
+    </dialog>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -1,42 +1,28 @@
 /*
- * Cross-origin isolation for static hosts that can't set response headers
- * (e.g. GitHub Pages). As a page script it registers itself as a service
- * worker; as the worker it re-serves every same-origin response with
- *   Cross-Origin-Opener-Policy: same-origin
- *   Cross-Origin-Embedder-Policy: require-corp
- * which unlocks SharedArrayBuffer, so ONNX Runtime can run WASM on several
- * threads. Hosts that send these headers themselves (see vercel.json) skip it.
+ * Registers the PhoneLens service worker (sw.js): it keeps the downloaded
+ * models and runtimes on this device, lets the app start offline, and makes
+ * the page cross-origin isolated (multi-threaded WebAssembly) on hosts that
+ * can't send the headers themselves, like GitHub Pages. In that last case the
+ * page reloads once, the first time, so the worker can add the headers.
  */
-if (typeof window === 'undefined') {
-  self.addEventListener('install', () => self.skipWaiting());
-  self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
-  self.addEventListener('fetch', (e) => {
-    const req = e.request;
-    if (req.cache === 'only-if-cached' && req.mode !== 'same-origin') return;
-    if (new URL(req.url).origin !== self.location.origin) return;
-    e.respondWith(
-      fetch(req).then((res) => {
-        if (!res || res.status === 0 || res.type === 'opaque') return res;
-        const headers = new Headers(res.headers);
-        headers.set('Cross-Origin-Opener-Policy', 'same-origin');
-        headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
-        headers.set('Cross-Origin-Resource-Policy', 'same-origin');
-        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-      }),
-    );
-  });
-} else if (!window.crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigator) {
-  const KEY = 'phonelens-coi-reload';
+(function () {
+  if (!window.isSecureContext || !('serviceWorker' in navigator)) return;
+  var KEY = 'phonelens-coi-reload';
+  var needsIsolation = !window.crossOriginIsolated;
+  var base = document.currentScript.src.replace(/coi\.js(\?.*)?$/, '');
   navigator.serviceWorker
-    .register(document.currentScript.src)
-    .then((reg) => {
-      const reloadOnce = () => {
-        if (sessionStorage.getItem(KEY)) return; // the browser can't isolate this page: carry on single-threaded
+    .register(base + 'sw.js')
+    .then(function () {
+      if (!needsIsolation) return;
+      var reloadOnce = function () {
+        if (sessionStorage.getItem(KEY)) return; // this browser can't isolate the page: carry on single-threaded
         sessionStorage.setItem(KEY, '1');
         location.reload();
       };
       if (navigator.serviceWorker.controller) reloadOnce();
       else navigator.serviceWorker.addEventListener('controllerchange', reloadOnce);
     })
-    .catch((err) => console.warn('Cross-origin isolation unavailable:', err));
-}
+    .catch(function (err) {
+      console.warn('Service worker unavailable:', err);
+    });
+})();

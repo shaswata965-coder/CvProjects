@@ -19,12 +19,18 @@ interface Pending {
 
 /** Main-thread handle to the vision-transformer worker. */
 export class Encoder {
-  private worker = new Worker(new URL('./encoder.worker.ts', import.meta.url), { type: 'module' });
+  // created on first use: after the user agreed to the download, and once the
+  // service worker controls the page (so the runtime it fetches is stored too)
+  private _worker: Worker | null = null;
+  private get worker() {
+    return (this._worker ??= new Worker(new URL('./encoder.worker.ts', import.meta.url), { type: 'module' }));
+  }
   private pending = new Map<number, Pending>();
   private nextId = 1;
   info: EncoderInfo | null = null;
   busy = false;
-  onProgress: (loaded: number, total: number, stage: 'download' | 'compiling') => void = () => {};
+  /** `cached`: the bytes came from this device rather than the network. */
+  onProgress: (loaded: number, total: number, stage: 'download' | 'compiling', cached: boolean) => void = () => {};
 
   get ready() {
     return this.info !== null;
@@ -34,7 +40,7 @@ export class Encoder {
     return new Promise((resolve, reject) => {
       this.worker.onmessage = (ev) => {
         const m = ev.data;
-        if (m.type === 'progress') this.onProgress(m.loaded, m.total, m.stage ?? 'download');
+        if (m.type === 'progress') this.onProgress(m.loaded, m.total, m.stage ?? 'download', !!m.cached);
         else if (m.type === 'ready') {
           this.info = { device: m.device, threads: m.threads, ms: m.ms };
           resolve(this.info);
@@ -50,7 +56,7 @@ export class Encoder {
         }
       };
       this.worker.onerror = (e) => reject(new Error(e.message || 'Encoder worker failed to start'));
-      const ortBase = new URL(`${import.meta.env.BASE_URL}ort/`, location.href).href;
+      const ortBase = new URL(`${import.meta.env.BASE_URL}ort/${__ORT_VERSION__}/`, location.href).href;
       this.worker.postMessage({ type: 'init', base: new URL(base, location.href).href, ortBase, config, device, threads });
     });
   }
