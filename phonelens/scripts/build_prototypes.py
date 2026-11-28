@@ -8,7 +8,14 @@ maker prompts and the yes/no gates. The browser then only needs the image tower.
 
 Also lays the phone prototypes out in 2-D (t-SNE + de-overlap) for the map.
 
-usage: python scripts/build_prototypes.py google/siglip-base-patch16-224 siglip-b16
+It also stores `imageMean`, the average image embedding of a set of reference
+phone photos. The in-browser trainer uses it to synthesise "other phone"
+negatives: each text prototype shifted across the image/text modality gap
+(t − mean(t) + mean(image)). The shipped value is the mean of 56 Creative
+Commons phone photos from Wikimedia Commons; no photos or per-photo
+embeddings are included in the app.
+
+usage: python scripts/build_prototypes.py google/siglip2-base-patch16-256 siglip2-b16-256 [--reference-photos DIR ...]
 """
 import json, sys
 from datetime import date
@@ -38,7 +45,24 @@ def layout(P, seed=7):
     return Y
 
 
-def main(hf_name, model_id):
+def image_mean(m, dirs, previous):
+    from PIL import Image
+
+    files = sorted(f for d in dirs for f in Path(d).iterdir() if f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
+    if not files:
+        return previous  # keep the value already shipped
+    ims = []
+    for f in files:
+        try:
+            ims.append(Image.open(f).convert("RGB"))
+        except OSError:
+            pass
+    E = np.concatenate([m.images(ims[i:i + 8]) for i in range(0, len(ims), 8)])
+    print(f"image mean from {len(E)} reference photos")
+    return [round(float(v), 6) for v in E.mean(0)]
+
+
+def main(hf_name, model_id, reference_dirs=()):
     m = VLModel(hf_name)
     ids = [p["id"] for p in PHONES]
     assert len(set(ids)) == len(ids), "duplicate phone ids in catalogue"
@@ -61,6 +85,8 @@ def main(hf_name, model_id):
 
     out = ROOT / "public" / "embeddings"
     out.mkdir(parents=True, exist_ok=True)
+    old = out / f"{model_id}.json"
+    previous = json.loads(old.read_text()).get("imageMean") if old.exists() else None
     (out / f"{model_id}.bin").write_bytes(W.tobytes())
     meta = dict(
         model=model_id, source=hf_name, dims=int(W.shape[1]), logitScale=m.scale, logitBias=m.bias,
@@ -69,10 +95,13 @@ def main(hf_name, model_id):
         classes=[dict(id=p["id"], brand=p["brand"], model=p["model"], year=p["year"], look=p["look"],
                       xy=[round(float(v), 4) for v in xy[i]]) for i, p in enumerate(PHONES)],
         gates=gate_meta, brands=brand_meta,
+        imageMean=image_mean(m, reference_dirs, previous),
     )
     (out / f"{model_id}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     print(f"{len(PHONES)} phones, {len(BRANDS)} makers, {sum(len(g['options']) for g in gate_meta)} gate options → {out}/{model_id}.*")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    args = sys.argv[1:]
+    refs = args[args.index("--reference-photos") + 1:] if "--reference-photos" in args else []
+    main(args[0], args[1], refs)

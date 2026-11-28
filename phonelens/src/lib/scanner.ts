@@ -1,9 +1,10 @@
-import { gateP, type Classifier } from './classifier';
+import { displayName, gateP, type Classifier } from './classifier';
 import { PHONE_LABELS, isPhoneLabel, type Detector } from './detector';
 import type { Encoder, Encoded } from './encoder';
 import type { Introspection } from './model';
-import { occlusionBatch, squareRegion, type Prepared, type Preprocessor, type Region } from './preprocess';
+import { flipTensor, occlusionBatch, squareRegion, type Prepared, type Preprocessor, type Region } from './preprocess';
 import type { FrameSource } from './source';
+import { normalize, type GateReading, type Trainer } from './trainer';
 import type { Box, ClassInfo, Detection, ScanState, ScoreResult } from './types';
 
 const DETECT_INTERVAL = 1000 / 20; // run the detector at ≤ 20 Hz
@@ -42,7 +43,12 @@ export class RateMeter {
 
 export interface Identification {
   cls: ClassInfo;
+  /** Catalogue index, or −1 for a phone the user trained under a new name. */
   index: number;
+  /** Who decided: one of the user's trained phones, or the zero-shot catalogue match. */
+  source: 'trained' | 'zero-shot';
+  /** Stable key (trainer label or catalogue id). */
+  key: string;
   /** P(model | it's a phone) */
   pModel: number;
   brand: string;
@@ -73,16 +79,28 @@ export interface ScoreEvent {
   drift: number | null;
   /** Internal activations of the transformer for this frame. */
   intro: Introspection | null;
+  /** The user's trained phones, scored on this frame. */
+  trained: GateReading[];
+}
+
+/** One captured training example: the crop and its embedding, plain and mirrored. */
+export interface Capture {
+  emb: Float32Array;
+  flip: Float32Array;
+  image: ImageData;
 }
 export interface EvidenceEvent {
   t: number;
   /** Encoder time spent on this map so far. */
   ms: number;
   grid: number;
-  /** Drop in log-probability of the predicted class when each cell is hidden (NaN = not computed yet). */
+  /** Drop in score (log-probability, or the trained head's logit) when each cell is hidden (NaN = not computed yet). */
   deltas: Float32Array;
   image: ImageData;
-  classIdx: number;
+  /** Display name of the answer being explained. */
+  label: string;
+  /** What the deltas measure. */
+  unit: 'log P' | 'logit';
   done: number;
   passes: number;
 }
@@ -91,7 +109,9 @@ interface EvidenceJob {
   gen: number;
   grid: number;
   prepared: Prepared;
-  classIdx: number;
+  label: string;
+  unit: 'log P' | 'logit';
+  score: (raw: Float32Array) => number;
   base: number;
   deltas: Float32Array;
   next: number;
@@ -104,7 +124,7 @@ type Events = {
   score: ScoreEvent;
   evidence: EvidenceEvent;
   state: ScanState;
-  encodeStart: { t: number; kind: 'live' | 'evidence'; batch: number };
+  encodeStart: { t: number; kind: 'live' | 'evidence' | 'capture'; batch: number };
   /** The view changed (new phone, new source…): visuals tied to the old one should clear. */
   reset: void;
 };
@@ -135,12 +155,14 @@ export class Scanner {
   private lostAt = NaN;
   private lastEncodeAt = 0;
   private lastEvidenceAt = 0;
-  private lastEncoded: { prepared: Prepared; raw: Float32Array; classIdx: number } | null = null;
+  private lastEncoded: { prepared: Prepared; raw: Float32Array; id: Identification } | null = null;
+  private captures: { resolve: (c: Capture) => void; reject: (e: Error) => void }[] = [];
+  private recentViews: { emb: Float32Array; image: ImageData }[] = [];
   private job: EvidenceJob | null = null;
   private evidenceTurn = false;
   private recent: Float32Array[] = [];
   private prevEmbedding: Float32Array | null = null;
-  private topHistory: number[] = [];
+  private topHistory: string[] = [];
   /** Bumped on reset so results of in-flight work for an old view are dropped. */
   private generation = 0;
 
@@ -150,11 +172,43 @@ export class Scanner {
     private encoder: Encoder,
     private classifier: Classifier,
     private pre: Preprocessor,
+    private trainer: Trainer,
   ) {}
 
   /** Embeddings of the phone currently in view (used for teaching). */
   get recentEmbeddings() {
     return this.recent.slice(-6);
+  }
+
+  /** The last few live crops of the phone in view, with their embeddings. */
+  get recentCaptures() {
+    return this.recentViews.slice(-6);
+  }
+
+  /**
+   * Capture a training example from the current view: the same square crop
+   * the live loop uses, encoded together with its mirror image (augmentation).
+   */
+  capture(): Promise<Capture> {
+    return new Promise((resolve, reject) => this.captures.push({ resolve, reject }));
+  }
+
+  private async runCapture(now: number) {
+    const req = this.captures.shift()!;
+    const { width: W, height: H } = this.source;
+    const region = this.region(now) ?? squareRegion(null, W, H);
+    const prepared = this.pre.run(this.source.element, region);
+    const size = this.pre.size, n = 3 * size * size, D = this.classifier.dims;
+    const batch = new Float32Array(2 * n);
+    batch.set(prepared.pixels, 0);
+    batch.set(flipTensor(prepared.pixels, size), n);
+    this.events.emit('encodeStart', { t: now, kind: 'capture', batch: 2 });
+    try {
+      const out = await this.encoder.encode(batch, 2);
+      req.resolve({ emb: normalize(out.embeds.subarray(0, D)), flip: normalize(out.embeds.subarray(D, 2 * D)), image: prepared.image });
+    } catch (e) {
+      req.reject(e as Error);
+    }
   }
 
   reset() {
@@ -169,6 +223,7 @@ export class Scanner {
   /** Forget everything tied to the phone that was in view. */
   private newView() {
     this.recent = [];
+    this.recentViews = [];
     this.refresh();
   }
 
@@ -180,11 +235,18 @@ export class Scanner {
     this.lastEvidenceAt = 0;
     this.topHistory = [];
     this.classifier.reset();
+    this.trainer.resetSmoothing();
     this.events.emit('reset', undefined);
   }
 
   tick(now: number) {
-    if (this.paused || !this.source.ready) return;
+    if (!this.source.ready) return;
+    // Captures run even on a frozen frame, ahead of everything else.
+    if (this.captures.length && this.encoder.ready && !this.encoder.busy) {
+      void this.runCapture(now);
+      return;
+    }
+    if (this.paused) return;
     if (this.state === 'idle') this.setState('searching');
 
     // Detection runs on the main thread, so keep it to < ~40 % of the time.
@@ -246,8 +308,10 @@ export class Scanner {
       if (this.tracked && iou(best.box, this.tracked) < 0.05) {
         // A different phone (or the same one moved a lot): start over.
         this.recent = [];
+        this.recentViews = [];
         this.topHistory = [];
         this.classifier.reset();
+        this.trainer.resetSmoothing();
         this.tracked = null;
       }
       const k = 0.55;
@@ -287,41 +351,75 @@ export class Scanner {
     if (drift !== null && drift < DRIFT_RESET) this.newView();
     const result = this.classifier.score(out.embeds);
     this.prevEmbedding = result.embedding;
+    const trained = this.trainer.evaluate(result.embedding);
 
-    const { state, id } = this.decide(result);
+    const { state, id } = this.decide(result, trained);
     if (state === 'identified' || state === 'analysing') {
       this.recent.push(result.embedding);
       if (this.recent.length > 12) this.recent.shift();
+      this.recentViews.push({ emb: result.embedding, image: prepared.image });
+      if (this.recentViews.length > 6) this.recentViews.shift();
     }
-    if (id) this.lastEncoded = { prepared, raw: out.embeds, classIdx: id.index };
-    const ev: ScoreEvent = { t: performance.now(), ms: out.ms, result, state, id, drift, intro: out.intro };
+    if (id) this.lastEncoded = { prepared, raw: out.embeds, id };
+    const ev: ScoreEvent = { t: performance.now(), ms: out.ms, result, state, id, drift, intro: out.intro, trained };
     this.lastScore = ev;
     this.setState(state);
     this.events.emit('score', ev);
   }
 
-  private decide(r: ScoreResult): { state: ScanState; id: Identification | null } {
+  private decide(r: ScoreResult, trained: GateReading[]): { state: ScanState; id: Identification | null } {
     const cls = this.classifier.classes;
-    // Maker first (both routes combined), then the most likely phone of that maker.
+    const alternatives = (skip: number) =>
+      r.order
+        .filter((i) => i !== skip)
+        .slice(0, 3)
+        .map((i) => ({ cls: cls[i], p: r.smooth[i] }));
+    const steadyOn = (key: string) => {
+      this.topHistory.push(key);
+      if (this.topHistory.length > 5) this.topHistory.shift();
+      return this.topHistory.length >= 3 && this.topHistory.slice(-3).every((k) => k === key);
+    };
+
+    // 1. The user's trained phones get the first say: a head whose gate is open
+    //    (smoothed P(this phone) > 0.8) decides.
+    const best = trained[0];
+    const label = best && best.p > 0.5 ? this.trainer.labels.get(best.label) : undefined;
+    if (best && label) {
+      const index = this.trainer.catalogIndex(label.id);
+      const id: Identification = {
+        cls: label,
+        index,
+        source: 'trained',
+        key: `trained:${label.id}`,
+        pModel: best.p,
+        brand: label.brand,
+        pBrand: best.p,
+        year: label.year ? String(label.year) : null,
+        pYear: best.p,
+        alternatives: alternatives(index),
+      };
+      return { state: steadyOn(id.key) ? 'identified' : 'analysing', id };
+    }
+
+    // 2. Otherwise the zero-shot catalogue match: maker first (both routes
+    //    combined), then the most likely phone of that maker.
     const maker = r.brands[0];
     const top = r.order.find((i) => cls[i].brand === maker.key) ?? r.order[0];
-    this.topHistory.push(top);
-    if (this.topHistory.length > 5) this.topHistory.shift();
+    const steady = steadyOn(cls[top].id);
 
     const c = cls[top];
     const year = c.year ? String(c.year) : null;
     const id: Identification = {
       cls: c,
       index: top,
+      source: 'zero-shot',
+      key: c.id,
       pModel: r.smooth[top],
       brand: maker.key,
       pBrand: maker.p,
       year,
       pYear: r.years.find((y) => y.key === year)?.p ?? 0,
-      alternatives: r.order
-        .filter((i) => i !== top)
-        .slice(0, 3)
-        .map((i) => ({ cls: cls[i], p: r.smooth[i] })),
+      alternatives: alternatives(top),
     };
 
     // In auto mode the detector vouches for presence; in centre mode the
@@ -329,7 +427,6 @@ export class Scanner {
     const vouched = this.mode === 'auto' && this.tracked !== null;
     if (!vouched && gateP(r.gates, 'presence', 'none') > 0.6) return { state: 'searching', id: null };
     if (gateP(r.gates, 'side', 'front') > 0.6) return { state: 'screen', id };
-    const steady = this.topHistory.length >= 3 && this.topHistory.slice(-3).every((i) => i === top);
     return { state: steady && (id.pModel >= 0.2 || id.pBrand >= 0.6) ? 'identified' : 'analysing', id };
   }
 
@@ -340,12 +437,20 @@ export class Scanner {
     if (now - this.lastEvidenceAt < Math.max(2500, this.encodeMs * 12)) return;
     const grid = this.encodeMs > 250 ? 3 : EVIDENCE_GRID;
     const cells = grid * grid;
+    const id = src.id;
+    // Explain whoever decided: a trained head (its logit) or the zero-shot match (log P).
+    const trainedLabel = id.source === 'trained' ? id.key.slice('trained:'.length) : null;
+    const score = trainedLabel
+      ? (raw: Float32Array) => this.trainer.gateLogit(trainedLabel, normalize(raw))
+      : (raw: Float32Array) => this.classifier.logProb(raw, id.index);
     this.job = {
       gen: this.generation,
       grid,
       prepared: src.prepared,
-      classIdx: src.classIdx,
-      base: this.classifier.logProb(src.raw, src.classIdx),
+      label: displayName(id.cls),
+      unit: trainedLabel ? 'logit' : 'log P',
+      score,
+      base: score(src.raw),
       deltas: new Float32Array(cells).fill(NaN),
       next: 0,
       ms: 0,
@@ -375,7 +480,7 @@ export class Scanner {
     if (job !== this.job || job.gen !== this.generation) return;
     const D = this.classifier.dims;
     ids.forEach((cell, n) => {
-      job.deltas[cell] = job.base - this.classifier.logProb(out.embeds.subarray(n * D, (n + 1) * D), job.classIdx);
+      job.deltas[cell] = job.base - job.score(out.embeds.subarray(n * D, (n + 1) * D));
     });
     job.ms += out.ms;
     const done = job.next;
@@ -389,7 +494,8 @@ export class Scanner {
       grid: job.grid,
       deltas: job.deltas,
       image: job.prepared.image,
-      classIdx: job.classIdx,
+      label: job.label,
+      unit: job.unit,
       done,
       passes: cells,
     });

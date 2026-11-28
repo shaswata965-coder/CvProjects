@@ -116,3 +116,14 @@ export function occlusionBatch(pixels: Float32Array, size: number, grey: [number
   });
   return out;
 }
+
+/** Mirror a CHW tensor left–right (training-time augmentation). */
+export function flipTensor(pixels: Float32Array, size: number): Float32Array {
+  const out = new Float32Array(pixels.length);
+  for (let c = 0; c < 3; c++)
+    for (let y = 0; y < size; y++) {
+      const row = c * size * size + y * size;
+      for (let x = 0; x < size; x++) out[row + x] = pixels[row + size - 1 - x];
+    }
+  return out;
+}

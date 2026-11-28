@@ -1,5 +1,6 @@
 import { displayName, type Classifier } from '../lib/classifier';
 import type { ModelConfig } from '../lib/model';
+import { normalize, type Trainer } from '../lib/trainer';
 import { isPhoneLabel } from '../lib/detector';
 import type { CropEvent, DetectEvent, EvidenceEvent, Scanner, ScoreEvent } from '../lib/scanner';
 import type { FrameSource } from '../lib/source';
@@ -75,7 +76,7 @@ export class Insight {
   private probeTarget: [number, number] | null = null;
   private trail: [number, number][] = [];
   private yearShown = new Map<string, number>();
-  private history: { p: number; top: number }[] = [];
+  private history: { p: number; top: string }[] = [];
   private brandCentroids: { brand: string; x: number; y: number; n: number }[] = [];
   private years: string[];
 
@@ -84,6 +85,7 @@ export class Insight {
     private source: FrameSource,
     private classifier: Classifier,
     private cfg: ModelConfig,
+    private trainer: Trainer,
   ) {
     this.mapSize = new Float32Array(classifier.size);
     this.embedShown = new Float32Array(cfg.dim);
@@ -114,7 +116,7 @@ export class Insight {
 
     $('match-n').textContent = String(classifier.size);
     $('match-tag').textContent = `cosine vs ${classifier.size} prototypes`;
-    this.updateMemory();
+    this.updateTraining();
 
     const io = new IntersectionObserver(
       (entries) => entries.forEach((e) => (e.isIntersecting ? this.visible.add(e.target.id) : this.visible.delete(e.target.id))),
@@ -141,9 +143,9 @@ export class Insight {
     });
   }
 
-  updateMemory() {
-    const n = this.classifier.taughtCount;
-    $('match-memory').textContent = n ? `${n} (${this.classifier.taughtClasses} phones)` : '0';
+  updateTraining() {
+    const t = this.trainer;
+    $('match-memory').textContent = t.heads.size ? `${t.heads.size} · ${t.shots.length} photos` : 'none';
   }
 
   setEncoderInfo(device: string, threads: number) {
@@ -204,12 +206,26 @@ export class Insight {
     this.flow.metric('Read-out', `${this.cfg.dim}-d`);
     this.flow.metric('Match', `${this.classifier.size} phones`);
     if (e.intro && e.id) {
-      this.lensRows = this.classifier.lens(e.intro.layerEmbeds, this.cfg.layers, e.id.index, e.id.brand);
-      const first = this.lensRows.findIndex((_, l) => this.lensRows!.slice(l).every((x) => x.top === e.id!.index));
-      $('lens-note').innerHTML =
-        first >= 0
-          ? `<b>${displayName(e.id.cls)}</b> becomes the top guess at layer <b>${first + 1}</b> and stays there.`
-          : `The top guess still changes in the last layer — the model is unsure.`;
+      const id = e.id;
+      const rows = this.classifier.lens(e.intro.layerEmbeds, this.cfg.layers, Math.max(0, id.index), id.brand);
+      if (id.source === 'trained') {
+        // the user's trained head, applied to every layer's read-out
+        const label = id.key.slice('trained:'.length);
+        const D = this.cfg.dim;
+        rows.forEach((row, l) => (row.pClass = this.trainer.prob(label, normalize(e.intro!.layerEmbeds.subarray(l * D, (l + 1) * D)))));
+        const first = rows.findIndex((_, l) => rows.slice(l).every((x) => x.pClass > 0.8));
+        $('lens-note').innerHTML =
+          first >= 0
+            ? `Your trained classifier for <b>${displayName(id.cls)}</b> passes 80% from layer <b>${first + 1}</b> on.`
+            : `Your trained classifier only becomes sure in the very last layers.`;
+      } else {
+        const first = rows.findIndex((_, l) => rows.slice(l).every((x) => x.top === id.index));
+        $('lens-note').innerHTML =
+          first >= 0
+            ? `<b>${displayName(id.cls)}</b> becomes the top guess at layer <b>${first + 1}</b> and stays there.`
+            : `The top guess still changes in the last layer — the model is unsure.`;
+      }
+      this.lensRows = rows;
     }
     this.flow.metric('Decide', e.id ? pct(e.id.pModel) : '—');
 
@@ -239,7 +255,7 @@ export class Insight {
 
     // decide
     this.renderTopK(e);
-    const top = e.id?.index ?? -1;
+    const top = e.id?.key ?? '';
     this.history.push({ p: e.id?.pModel ?? 0, top });
     if (this.history.length > 80) this.history.shift();
     if (!prev) this.yearShown.clear();
@@ -250,8 +266,7 @@ export class Insight {
     this.evidenceCanvas.getContext('2d')!.putImageData(e.image, 0, 0);
     $('evidence-batch').textContent = `${e.done}/${e.passes} passes`;
     $('evidence-ms').textContent = ms(e.ms);
-    const c = this.classifier.classes[e.classIdx];
-    $('evidence-note').innerHTML = `Which parts make the model say <b>${displayName(c)}</b>? Each of the ${e.passes} tiles is greyed out in turn and the crop re-encoded; the number is the drop in log-probability. <span class="g">Green</span> tiles support the answer, <span class="p">purple</span> ones argue against it.`;
+    $('evidence-note').innerHTML = `Which parts make the model say <b>${e.label}</b>? Each of the ${e.passes} tiles is greyed out in turn and the crop re-encoded; the number is the drop in ${e.unit === 'logit' ? 'your trained classifier’s score' : 'log-probability'}. <span class="g">Green</span> tiles support the answer, <span class="p">purple</span> ones argue against it.`;
     this.flow.metric('Evidence', `${e.done}/${e.passes}`);
   }
 
@@ -270,15 +285,30 @@ export class Insight {
     const ol = $('topk');
     const rows = r.order.slice(0, 5).map((i, rank) => {
       const c = cls[i];
-      const mem = r.memory[i] > 0.05 ? `<span class="mem" title="boost from taught examples">+${r.memory[i].toFixed(1)}</span>` : '';
       return `<li class="${rank === 0 ? 'first' : ''}">
-        <span class="name">${displayName(c)}${c.year ? `<small>${c.year}</small>` : ''}${mem}</span>
+        <span class="name">${displayName(c)}${c.year ? `<small>${c.year}</small>` : ''}</span>
         <span class="bar"><i style="width:${(r.smooth[i] * 100).toFixed(1)}%"></i><u style="left:${(r.probs[i] * 100).toFixed(1)}%" title="this frame"></u></span>
         <span class="num">${pct(r.smooth[i])}</span>
         <span class="cos">cos ${r.sims[i].toFixed(3)}</span>
       </li>`;
     });
     ol.innerHTML = rows.join('');
+
+    // the user's trained phones are checked first; the gate opens at P > 0.8
+    const tg = $('trained-gates');
+    tg.hidden = !e.trained.length;
+    tg.innerHTML = e.trained.length
+      ? `<span class="mini-label">your trained phones · checked first</span>` +
+        e.trained
+          .slice(0, 4)
+          .map((g) => {
+            const l = this.trainer.labels.get(g.label);
+            return `<div class="tgate ${g.p > 0.5 ? 'open' : ''}"><span class="q">${l ? displayName(l) : g.label}</span>
+              <span class="gbar"><i style="width:${(g.raw * 100).toFixed(1)}%"></i><u></u></span>
+              <span class="gl">P ${Math.round(g.raw * 100)}%${g.p > 0.5 ? ' · <b>match</b>' : ''}</span></div>`;
+          })
+          .join('')
+      : '';
 
     $('gates').innerHTML = r.gates
       .map((g) => {

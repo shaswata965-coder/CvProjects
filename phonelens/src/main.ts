@@ -13,9 +13,11 @@ import { loadModelConfig } from './lib/model';
 import { Preprocessor } from './lib/preprocess';
 import { Scanner, type ScoreEvent } from './lib/scanner';
 import { FrameSource } from './lib/source';
+import { Trainer } from './lib/trainer';
 import type { ScanState } from './lib/types';
 import { Insight } from './viz/insight';
 import { Overlay } from './viz/overlay';
+import { TrainingStudio } from './viz/training';
 
 /** Exported by scripts/export_model.py + scripts/build_prototypes.py. */
 const MODEL_ID = 'siglip2-b16-256';
@@ -126,8 +128,10 @@ async function boot() {
   setPill('encoder', 'loading', label);
 
   const pre = new Preprocessor(cfg);
-  const scanner = new Scanner(source, detector, encoder, classifier, pre);
-  const insight = new Insight(scanner, source, classifier, cfg);
+  const trainer = new Trainer(classifier);
+  const scanner = new Scanner(source, detector, encoder, classifier, pre, trainer);
+  const insight = new Insight(scanner, source, classifier, cfg, trainer);
+  const studio = new TrainingStudio(trainer, scanner, source, classifier, () => insight.updateTraining());
   const overlay = new Overlay($('overlay') as HTMLCanvasElement, source, scanner);
 
   encoder
@@ -174,11 +178,13 @@ async function boot() {
       }
     } else {
       field('f-brand', id.brand, id.pBrand, conf(id.pBrand));
-      field('f-model', id.cls.model, id.pModel, conf(id.pModel));
+      field('f-model', id.cls.model, id.pModel, conf(id.pModel) + (id.source === 'trained' ? ' · trained' : ''));
       field('f-year', id.year ?? '—', id.pYear, conf(id.pYear));
       $('result-msg').textContent =
         state === 'identified'
-          ? `Looks like the ${displayName(id.cls)}.`
+          ? id.source === 'trained'
+            ? `Recognised by your trained classifier: ${displayName(id.cls)}.`
+            : `Looks like the ${displayName(id.cls)}.`
           : state === 'screen'
             ? 'Screens all look alike — the back tells phones apart.'
             : 'Gathering evidence over a few frames…';
@@ -188,7 +194,7 @@ async function boot() {
             .join('')}`
         : '';
     }
-    ($('btn-teach') as HTMLButtonElement).disabled = scanner.recentEmbeddings.length === 0;
+    result.dataset.source = id?.source ?? '';
   }
   scanner.events.on('score', (e) => renderResult(e));
   scanner.events.on('state', () => renderResult(scanner.lastScore));
@@ -275,50 +281,10 @@ async function boot() {
     }
   });
 
-  // ── teaching ──────────────────────────────────────────────────────────────
-  const dialog = $('teach') as HTMLDialogElement;
-  const list = $('teach-list');
-  const search = $('teach-search') as HTMLInputElement;
-  const phones = classifier.classes
-    .map((c, i) => ({ c, i }))
-    .sort((a, b) => a.c.brand.localeCompare(b.c.brand) || (b.c.year ?? 0) - (a.c.year ?? 0));
-  function renderTeachList() {
-    const q = search.value.trim().toLowerCase();
-    const items = phones.filter(({ c }) => !q || `${c.brand} ${c.model} ${c.year}`.toLowerCase().includes(q));
-    let brand = '';
-    list.innerHTML = items
-      .map(({ c }) => {
-        const head = c.brand !== brand ? `<div class="teach-brand">${(brand = c.brand)}</div>` : '';
-        return `${head}<button type="button" role="option" data-id="${c.id}"><span>${c.model}</span><small>${c.year}</small></button>`;
-      })
-      .join('') || '<p class="empty">No match — add it to catalog/phones.json and rebuild the embeddings.</p>';
-    const n = classifier.taughtCount;
-    $('teach-count').textContent = n ? `${n} examples stored on this device` : 'Nothing taught yet';
-  }
-  search.addEventListener('input', renderTeachList);
+  // ── training ──────────────────────────────────────────────────────────────
   $('btn-teach').addEventListener('click', () => {
-    search.value = '';
-    renderTeachList();
-    dialog.showModal();
-    search.focus();
-  });
-  list.addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest('button');
-    if (!btn) return;
-    const cls = classifier.classes.find((c) => c.id === btn.dataset.id)!;
-    const shots = scanner.recentEmbeddings;
-    classifier.teach(cls.id, shots);
-    scanner.refresh();
-    insight.updateMemory();
-    dialog.close();
-    toast(`Saved ${shots.length} views as ${displayName(cls)}`);
-  });
-  $('teach-forget').addEventListener('click', () => {
-    classifier.forget();
-    scanner.refresh();
-    insight.updateMemory();
-    renderTeachList();
-    toast('Taught examples cleared');
+    const id = scanner.lastScore?.id;
+    studio.open(id ? displayName(id.cls) : undefined);
   });
 
   // ── main loop ─────────────────────────────────────────────────────────────
@@ -326,6 +292,7 @@ async function boot() {
     scanner.tick(now);
     overlay.render(now);
     insight.render(now);
+    studio.render(now);
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);

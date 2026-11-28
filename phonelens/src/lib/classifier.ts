@@ -1,9 +1,5 @@
 import type { ClassInfo, EmbeddingMeta, GateInfo, GateResult, Marginal, ScoreResult } from './types';
 
-const MEMORY_KEY = 'phonelens.memory.v2';
-/** Tip-Adapter style cache: logit boost = ALPHA · exp(-BETA · (1 − cos)). */
-const ALPHA = 7;
-const BETA = 9;
 /** Weight of the newest frame in the running averages. */
 const EMA = 0.35;
 /**
@@ -12,11 +8,6 @@ const EMA = 0.35;
  * mass just by having more of them; 0.5 counters that (+1–2 points on the benchmark).
  */
 const MODEL_ROUTE_WEIGHT = 0.5;
-
-interface Shot {
-  cls: string;
-  emb: Float32Array;
-}
 
 const softmax = (logits: ArrayLike<number>) => {
   let max = -Infinity;
@@ -38,7 +29,7 @@ const sorted = (m: Map<string, number>): Marginal[] => [...m].map(([key, p]) => 
  * estimated two ways — by summing phone probabilities per brand, and with
  * direct brand prompts — and the two are multiplied. The same embedding also
  * answers small yes/no "gates" (is there a phone? which side is visible?).
- * Embeddings the user "taught" act as a nearest-neighbour cache.
+ * Phones the user trains are handled by the Trainer, on top of this.
  */
 export class Classifier {
   readonly classes: ClassInfo[];
@@ -53,7 +44,8 @@ export class Classifier {
   private smooth: Float32Array;
   private headSmooth: Float32Array;
   private gateSmooth: Float32Array[];
-  private shots: Shot[] = [];
+  /** Average image embedding of reference phone photos (for the trainer's synthetic negatives). */
+  readonly imageMean: Float32Array | null;
 
   private constructor(meta: EmbeddingMeta, W: Float32Array) {
     this.classes = meta.classes;
@@ -69,7 +61,12 @@ export class Classifier {
     this.smooth = new Float32Array(this.classes.length);
     this.headSmooth = new Float32Array(this.brandNames.length);
     this.gateSmooth = this.gates.map((g) => new Float32Array(g.options.length));
-    this.loadMemory();
+    this.imageMean = meta.imageMean ? Float32Array.from(meta.imageMean) : null;
+  }
+
+  /** The (L2-normalised) text prototype of catalogue phone i. */
+  textRow(i: number): Float32Array {
+    return this.W.subarray(i * this.dims, (i + 1) * this.dims);
   }
 
   static async load(base: string): Promise<Classifier> {
@@ -120,11 +117,10 @@ export class Classifier {
     const N = this.size;
     const sims = new Float32Array(N);
     for (let i = 0; i < N; i++) sims[i] = this.dot(i, embedding);
-    const memory = this.memoryLogits(embedding);
     const logits = new Float32Array(N);
-    for (let i = 0; i < N; i++) logits[i] = this.logitScale * sims[i] + memory[i];
+    for (let i = 0; i < N; i++) logits[i] = this.logitScale * sims[i];
     const headLogits = this.brandRows.map((r) => this.logitScale * this.dot(r, embedding));
-    return { embedding, rawNorm, sims, memory, logits, headLogits };
+    return { embedding, rawNorm, sims, logits, headLogits };
   }
 
   /** Per-frame maker distribution (both routes combined), without touching running averages. */
@@ -164,7 +160,7 @@ export class Classifier {
 
   score(raw: Float32Array): ScoreResult {
     const N = this.size;
-    const { embedding, rawNorm, sims, memory, logits, headLogits } = this.forward(raw);
+    const { embedding, rawNorm, sims, logits, headLogits } = this.forward(raw);
     const probs = softmax(logits);
     const head = softmax(headLogits);
 
@@ -199,7 +195,6 @@ export class Classifier {
       embedding,
       rawNorm,
       sims,
-      memory,
       logits,
       probs,
       smooth,
@@ -211,71 +206,11 @@ export class Classifier {
       gates,
     };
   }
-
-  // ── Teaching (few-shot cache) ────────────────────────────────────────────
-
-  private memoryLogits(e: Float32Array): Float32Array {
-    const out = new Float32Array(this.size);
-    if (!this.shots.length) return out;
-    const best = new Map<string, number>();
-    for (const s of this.shots) {
-      let c = 0;
-      for (let k = 0; k < this.dims; k++) c += s.emb[k] * e[k];
-      const a = Math.exp(-BETA * (1 - c));
-      if (a > (best.get(s.cls) ?? 0)) best.set(s.cls, a);
-    }
-    this.classes.forEach((c, i) => {
-      const a = best.get(c.id);
-      if (a) out[i] = ALPHA * a;
-    });
-    return out;
-  }
-
-  teach(classId: string, embeddings: Float32Array[]) {
-    for (const emb of embeddings) this.shots.push({ cls: classId, emb });
-    if (this.shots.length > 120) this.shots.splice(0, this.shots.length - 120);
-    this.reset();
-    this.saveMemory();
-  }
-
-  forget() {
-    this.shots = [];
-    this.reset();
-    this.saveMemory();
-  }
-
-  get taughtCount() {
-    return this.shots.length;
-  }
-
-  get taughtClasses() {
-    return new Set(this.shots.map((s) => s.cls)).size;
-  }
-
-  private saveMemory() {
-    try {
-      const data = this.shots.map((s) => ({ c: s.cls, e: Array.from(s.emb, (v) => +v.toFixed(5)) }));
-      localStorage.setItem(`${MEMORY_KEY}:${this.modelId}`, JSON.stringify(data));
-    } catch {
-      /* storage unavailable — memory just won't persist */
-    }
-  }
-
-  private loadMemory() {
-    try {
-      const raw = localStorage.getItem(`${MEMORY_KEY}:${this.modelId}`);
-      if (!raw) return;
-      const ids = new Set(this.classes.map((c) => c.id));
-      this.shots = (JSON.parse(raw) as { c: string; e: number[] }[])
-        .filter((s) => ids.has(s.c) && s.e.length === this.dims)
-        .map((s) => ({ cls: s.c, emb: Float32Array.from(s.e) }));
-    } catch {
-      this.shots = [];
-    }
-  }
 }
 
-export const displayName = (c: ClassInfo) => (c.model.toLowerCase().startsWith(c.brand.toLowerCase()) ? c.model : `${c.brand} ${c.model}`);
+/** "Apple iPhone 14", "Xiaomi 14", "Grandma's vivo": the maker is prefixed unless the name already contains it. */
+export const displayName = (c: Pick<ClassInfo, 'brand' | 'model'>) =>
+  c.brand === 'Other' || c.model.toLowerCase().includes(c.brand.toLowerCase()) ? c.model : `${c.brand} ${c.model}`;
 
 /** Probability of one gate option, e.g. gateP(r.gates, 'side', 'front'). */
 export const gateP = (gates: GateResult[], gate: string, option: string) =>

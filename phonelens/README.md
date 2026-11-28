@@ -65,9 +65,35 @@ live app averages many frames. Exact models are much harder. The right one is in
 two-thirds of the time, but siblings (Pro vs Pro Max, A54 vs A55) often look identical. Phones newer
 than the model's training data are matched only through their visual description.
 
-**Teach it.** If a guess is wrong, *Wrong? Teach it* stores a few embeddings of that phone on the
-device as a nearest-neighbour cache. After one correction, that phone is usually recognised with high
-confidence.
+## Train on live examples
+
+Below the live view, **Train on live examples** lets you teach PhoneLens a phone from your own photos. It
+can be a phone in the catalogue it keeps getting wrong, or one it has never heard of ("Grandma's vivo").
+
+1. **Capture.** Name the phone, then use *Capture* or *Burst × 8* while turning it a little, or *Add last
+   views*. *Not this phone* captures counter-examples (another phone, the table, your hand). Each capture
+   is the same square crop the live view uses, encoded by the frozen model together with a mirrored copy
+   as augmentation.
+2. **Train.** For every phone, a logistic-regression head, `P(phone) = σ(w·e + b)` (768 weights + 1
+   bias), is trained with Adam for 200 steps in the browser. Its negatives are your other phones, your
+   counter-examples, and 275 *synthetic other phones*: the catalogue's text prototypes shifted across
+   the image/text modality gap (`t − mean(t) + mean(image)`). The image mean is a single vector averaged
+   from 56 Creative Commons phone photos (Wikimedia Commons); no photos ship with the app. A held-out
+   check leaves each photo out in turn, retrains, and tests on it.
+3. **Recognise.** Trained phones are checked first. A head that is more than 80% sure (averaged over
+   frames) decides; otherwise the zero-shot model does. Everything is stored on the device.
+
+The *How the training works* panels show it live: each photo as its 768 numbers, the loss falling step by
+step, a 2-D map (PCA) of your photos among the synthetic other phones with the classifier's boundary
+moving as it trains, and, for the current frame, `w·e + b → σ → 80% threshold` with the largest terms of
+`w·e`.
+
+**How well does it work?** Simulated on the benchmark photos with the strictest case, one photo of a
+phone to train and a different photo of the same phone to test, the head recognised the same phone 41%
+of the time, versus 24% for the nearest-neighbour cache it replaces. It wrongly matched 0.08% of 1,200
+photos of other makers' phones. Live captures from several angles in the same light do much better than
+that single photo. Other units of the same model are matched about 20% of the time (usually what you
+want).
 
 ## How it works (and what the panel shows)
 
@@ -81,7 +107,7 @@ confidence.
 | 6 | Depth | logit lens: each layer's state through the final read-out, then matched | P(final phone) and P(final maker) layer by layer; token norms (layers × patches) |
 | 7 | Embedding | 768-d, L2-normalised | heat grid; latency; frame-to-frame cosine |
 | 8 | Match | cosine against 275 phone prototypes and 17 maker prototypes (text tower, precomputed) | t-SNE map with the probability mass; all cosines ranked with their softmax |
-| 9 | Decide | maker = (sum over its phones)^½ × (direct maker prompts); phones re-weighted to agree; running average over frames | gates, both maker routes, top 5, year distribution, confidence over time |
+| 9 | Decide | your trained phones first (80% gate); otherwise maker = (sum over its phones)^½ × (direct maker prompts), phones re-weighted to agree; running average over frames | your trained phones, gates, both maker routes, top 5, year distribution, confidence over time |
 | 10 | Evidence | occlusion test: tiles greyed out in turn, drop in log-probability (4×4 on fast devices, 3×3 on slow), between live frames | green/purple attribution grid |
 
 ## Run it
@@ -117,7 +143,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -r scripts/requirements.txt
 
 python scripts/export_model.py google/siglip2-base-patch16-256 siglip2-b16-256 "SigLIP2 B/16"   # → public/models/
-python scripts/build_prototypes.py google/siglip2-base-patch16-256 siglip2-b16-256             # → public/embeddings/
+python scripts/build_prototypes.py google/siglip2-base-patch16-256 siglip2-b16-256 [--reference-photos DIR]  # → public/embeddings/
 python scripts/benchmark.py manifest.json google/siglip2-base-patch16-256 [other models…]
 ```
 
@@ -134,8 +160,8 @@ phonelens/
   public/models/             SigLIP2 ONNX parts + model.json; EfficientDet-Lite0
   public/embeddings/         text prototypes (.bin) + metadata and t-SNE layout (.json)
   public/coi.js              cross-origin isolation for hosts without custom headers
-  src/lib/                   camera, detector, ONNX worker, preprocessing, classifier, scanner loop
-  src/viz/                   camera overlay, pipeline strip, "inside the model" cards
+  src/lib/                   camera, detector, ONNX worker, preprocessing, classifier, trainer, scanner loop
+  src/viz/                   camera overlay, pipeline strip, "inside the model" cards, training studio
 ```
 
 ## Credits & licences

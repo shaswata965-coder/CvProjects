@@ -132,9 +132,9 @@
           </div>
           <div class="result-foot">
             <div class="alts" id="alts"></div>
-            <button id="btn-teach" class="btn btn-soft" type="button" disabled>
+            <button id="btn-teach" class="btn btn-soft" type="button">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" /><path d="M18.5 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
-              Wrong? Teach it
+              Wrong? Train it
             </button>
           </div>
         </div>
@@ -234,7 +234,7 @@
                 <dl class="stats">
                   <div><dt>best cos</dt><dd id="match-best">—</dd></div>
                   <div><dt>margin to #2</dt><dd id="match-margin">—</dd></div>
-                  <div><dt>taught shots</dt><dd id="match-memory">0</dd></div>
+                  <div><dt>trained phones</dt><dd id="match-memory">none</dd></div>
                 </dl>
               </div>
             </div>
@@ -244,6 +244,7 @@
             <header><span class="num">9</span><h3>Decide</h3><span class="tag">softmax · running average</span></header>
             <div class="decide-grid">
               <div>
+                <div class="trained-gates" id="trained-gates" hidden></div>
                 <div class="gates" id="gates"></div>
                 <span class="mini-label">maker — two routes, multiplied</span>
                 <div class="routes" id="maker-routes"></div>
@@ -275,26 +276,102 @@
       </section>
     </main>
 
-    <dialog id="teach" class="teach">
-      <form method="dialog" class="teach-inner">
-        <header>
-          <h3>Teach PhoneLens</h3>
-          <button class="tool icon" value="cancel" aria-label="Close">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
-          </button>
-        </header>
-        <p>
-          Pick the right phone. The last few views of it are stored on this device and used as extra
-          examples (a nearest-neighbour cache next to the text prototypes), so it is recognised next time.
-        </p>
-        <input type="search" id="teach-search" placeholder="Search e.g. “Pixel 8” or “2021”" autocomplete="off" />
-        <div class="teach-list" id="teach-list" role="listbox"></div>
-        <footer>
-          <span id="teach-count"></span>
-          <button class="btn btn-ghost small" id="teach-forget" type="button">Forget taught examples</button>
-        </footer>
-      </form>
-    </dialog>
+    <!-- ───────────────────────────── training ───────────────────────────── -->
+    <section class="train" id="train" aria-labelledby="train-title">
+      <div class="train-head">
+        <div>
+          <h2 id="train-title">Train on live examples</h2>
+          <p>
+            Show it a phone from a few angles, name it, and press Train. A small classifier learns that phone on top of
+            the frozen vision model, in your browser, in about a second. Photos and results stay on this device.
+          </p>
+        </div>
+        <span class="live-dot" id="tr-status">no phones trained</span>
+      </div>
+
+      <div class="train-grid">
+        <article class="stage tcard">
+          <header><span class="num">A</span><h3>Capture</h3><span class="tag">same crop as the live view</span></header>
+          <canvas class="viz" id="tr-preview"></canvas>
+          <label class="field-label" for="tr-name">Which phone is this?</label>
+          <input id="tr-name" class="tr-input" list="tr-phones" autocomplete="off" placeholder="e.g. Galaxy S23 — or a new name like “Nokia G42”" />
+          <datalist id="tr-phones"></datalist>
+          <div class="tr-new" id="tr-new" hidden>
+            <label class="field-label" for="tr-brand">Maker</label>
+            <select id="tr-brand" class="tr-input"></select>
+            <label class="field-label" for="tr-year">Year</label>
+            <input id="tr-year" class="tr-input" type="number" min="2000" max="2035" placeholder="optional" />
+          </div>
+          <p class="tr-match" id="tr-match"></p>
+          <div class="tr-actions">
+            <button class="btn btn-primary small" id="tr-shot" type="button">Capture</button>
+            <button class="btn btn-soft small" id="tr-burst" type="button">Burst × 8</button>
+            <button class="btn btn-ghost small" id="tr-recent" type="button">Add last views</button>
+            <button class="btn btn-ghost small" id="tr-neg" type="button">Not this phone</button>
+          </div>
+          <p class="explain" id="tr-hint">
+            Aim for 6–10 shots, turning the phone a little between them. <b>Not this phone</b> captures counter-examples
+            (another phone, the table, your hand).
+          </p>
+        </article>
+
+        <article class="stage tcard">
+          <header><span class="num">B</span><h3>Training set</h3><span class="tag" id="tr-count">0 photos</span></header>
+          <div class="tr-gallery" id="tr-gallery"></div>
+          <div class="tr-actions">
+            <button class="btn btn-primary small" id="tr-train" type="button">Train</button>
+            <button class="btn btn-ghost small" id="tr-reset" type="button">Reset</button>
+          </div>
+        </article>
+      </div>
+
+      <h3 class="how-title">How the training works <span class="live-dot">live</span></h3>
+      <div class="how-grid">
+        <article class="stage tcard">
+          <header><span class="num">1</span><h3>Photos → embeddings</h3><span class="tag">frozen SigLIP2</span></header>
+          <canvas class="viz" id="tr-emb"></canvas>
+          <p class="explain">
+            Each capture goes through the same frozen model as the live view, plus a mirrored copy as augmentation:
+            768 numbers per photo (purple &lt; 0 &lt; green). Training never changes the big model.
+          </p>
+        </article>
+
+        <article class="stage tcard">
+          <header><span class="num">2</span><h3>Gradient descent</h3><span class="tag">logistic regression · Adam</span></header>
+          <canvas class="viz" id="tr-loss"></canvas>
+          <div class="tr-metrics" id="tr-metrics"></div>
+          <p class="explain">
+            One classifier per phone, <code>P(phone) = σ(w·e + b)</code>: 768 weights and a bias, trained for 200 steps to
+            separate your photos from negatives. The negatives are your other phones, your counter-examples, and 275
+            <i>synthetic other phones</i>: the catalogue's text prototypes shifted into image space. <b>Held-out</b>: each
+            photo is left out in turn, the classifier retrained without it, then tested on it.
+          </p>
+        </article>
+
+        <article class="stage tcard wide">
+          <header><span class="num">3</span><h3>Where your phone sits</h3><span class="tag">2-D slice (PCA) of the 768-D space</span></header>
+          <div class="map-row">
+            <canvas class="viz" id="tr-map"></canvas>
+            <div class="map-side">
+              <label class="field-label" for="tr-focus">Show the boundary of</label>
+              <select id="tr-focus" class="tr-input"></select>
+              <p class="explain">
+                Coloured dots are your photos, dark dots your counter-examples, light dots the synthetic other phones. The
+                line is where the classifier's 80% threshold crosses this slice; the shaded side means “this phone”. A
+                green ring means the real 768-D classifier says yes. The cross is the live frame. During training, watch
+                the boundary move.
+              </p>
+            </div>
+          </div>
+        </article>
+
+        <article class="stage tcard wide">
+          <header><span class="num">4</span><h3>Decision on this frame</h3><span class="tag">trained phones first, then zero-shot</span></header>
+          <div class="tr-decision" id="tr-decision"><p class="explain">Start the camera to see the decision.</p></div>
+        </article>
+      </div>
+    </section>
+
 
     <script type="module" src="/src/main.ts"></script>
   </body>

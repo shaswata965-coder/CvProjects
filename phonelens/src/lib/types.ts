@@ -47,6 +47,8 @@ export interface EmbeddingMeta {
   gates: GateInfo[];
   /** Direct maker head: one prototype per brand ("a phone with OPPO printed on the back", …). */
   brands: { name: string; row: number }[];
+  /** Mean image embedding of reference phone photos (see scripts/build_prototypes.py). */
+  imageMean?: number[];
 }
 
 export interface Marginal {
@@ -63,10 +65,8 @@ export interface ScoreResult {
   rawNorm: number;
   /** Cosine similarity with every phone prototype. */
   sims: Float32Array;
-  /** Extra logits contributed by taught examples (zeros when none). */
-  memory: Float32Array;
   logits: Float32Array;
-  /** Softmax of this frame alone (text prototypes + taught examples). */
+  /** Softmax of this frame alone. */
   probs: Float32Array;
   /** Final phone probabilities: running average, re-weighted by the combined maker estimate. */
   smooth: Float32Array;
