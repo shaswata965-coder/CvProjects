@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f6f3ff" />
+    <meta name="description" content="Point your camera at a phone to identify its maker, model and year — on-device, with a live look inside the model." />
+    <title>PhoneLens</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div class="backdrop" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+          <defs>
+            <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#a990ff" />
+              <stop offset="1" stop-color="#5fd6a3" />
+            </linearGradient>
+          </defs>
+          <rect x="9" y="3" width="22" height="34" rx="6" fill="url(#lg)" />
+          <rect x="12" y="6" width="16" height="28" rx="4" fill="#fff" opacity=".9" />
+          <circle cx="20" cy="16" r="5.2" fill="none" stroke="url(#lg)" stroke-width="2.4" />
+          <circle cx="20" cy="16" r="1.8" fill="#7b5cf0" />
+          <path d="M14.5 26h11M14.5 29.5h7" stroke="#cfc3ff" stroke-width="2" stroke-linecap="round" />
+        </svg>
+        <div>
+          <strong>PhoneLens</strong>
+          <span>live phone recognition, explained</span>
+        </div>
+      </div>
+      <div class="pills" aria-live="polite">
+        <span class="pill" id="pill-detector" data-status="loading"><i></i><span>Detector</span></span>
+        <span class="pill" id="pill-encoder" data-status="loading"><i></i><span>MobileCLIP-S0</span></span>
+        <span class="pill pill-plain" id="pill-private" title="Frames never leave this device">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z" /><path d="M9 12l2 2 4-4" /></svg>
+          On-device
+        </span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <!-- ───────────────────────────── live view ───────────────────────────── -->
+      <section class="col-live">
+        <div class="camera-card" id="camera-card" data-state="idle" data-source="none">
+          <video id="video" playsinline muted></video>
+          <img id="still" alt="Selected photo" />
+          <canvas id="overlay" aria-hidden="true"></canvas>
+
+          <div class="cam-hint" id="cam-hint" aria-live="polite"></div>
+
+          <div class="cam-tools">
+            <button class="tool" id="btn-mode" type="button" title="Where to look">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" /><rect x="8.5" y="7" width="7" height="10" rx="1.6" /></svg>
+              <span id="mode-label">Auto-detect</span>
+            </button>
+            <div class="tool-group">
+              <button class="tool icon" id="btn-file" type="button" title="Use a photo or video">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3" /><circle cx="9" cy="10" r="1.6" /><path d="M20.5 15.5l-4.5-4.5-8 8" /></svg>
+              </button>
+              <button class="tool icon" id="btn-flip" type="button" title="Switch camera" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9a8 8 0 0 1 14.3-3.3L20 8M20 4v4h-4M20 15a8 8 0 0 1-14.3 3.3L4 16M4 20v-4h4" /></svg>
+              </button>
+              <button class="tool icon" id="btn-pause" type="button" title="Freeze frame" aria-pressed="false">
+                <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14" /></svg>
+                <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>
+              </button>
+            </div>
+          </div>
+          <input type="file" id="file" accept="image/*,video/*" hidden />
+
+          <div class="start" id="start">
+            <div class="start-inner">
+              <div class="start-art" aria-hidden="true">
+                <span class="ring r1"></span><span class="ring r2"></span>
+                <svg viewBox="0 0 64 64">
+                  <rect x="18" y="6" width="28" height="52" rx="8" fill="#fff" stroke="#b9a6ff" stroke-width="2.5" />
+                  <rect x="23" y="12" width="12" height="16" rx="5" fill="#efe9ff" stroke="#a48cff" stroke-width="2" />
+                  <circle cx="29" cy="17" r="2.6" fill="#7b5cf0" />
+                  <circle cx="29" cy="24" r="2.6" fill="#5fd6a3" />
+                </svg>
+              </div>
+              <h1>Identify any phone, live.</h1>
+              <p>
+                Hold a phone in front of this device's camera — ideally the <b>back</b>, where the camera
+                layout gives the model away. Detection and recognition run entirely in your browser.
+              </p>
+              <div class="start-actions">
+                <button id="btn-start" class="btn btn-primary" type="button">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.3l1.4-2h5.6l1.4 2h1.3A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z" /><circle cx="12" cy="12.5" r="3.5" /></svg>
+                  Start camera
+                </button>
+                <button id="btn-start-file" class="btn btn-ghost" type="button">Use a photo or video</button>
+              </div>
+              <div class="loaders">
+                <div class="loader" id="load-detector"><span>Phone detector · EfficientDet-Lite0</span><b>…</b><i></i></div>
+                <div class="loader" id="load-encoder"><span>Vision model · MobileCLIP-S0</span><b>…</b><i></i></div>
+              </div>
+              <p class="error" id="start-error" role="alert" hidden></p>
+            </div>
+          </div>
+        </div>
+
+        <div class="result-card" id="result" data-state="idle" aria-live="polite">
+          <div class="result-head">
+            <span class="state-chip" id="state-chip">Waiting</span>
+            <span class="result-msg" id="result-msg">Start the camera to begin.</span>
+          </div>
+          <div class="fields">
+            <div class="field" id="f-brand">
+              <label>Maker</label>
+              <strong>—</strong>
+              <div class="meter"><i></i></div>
+              <em>—</em>
+            </div>
+            <div class="field wide" id="f-model">
+              <label>Model</label>
+              <strong>—</strong>
+              <div class="meter"><i></i></div>
+              <em>—</em>
+            </div>
+            <div class="field" id="f-year">
+              <label>Year</label>
+              <strong>—</strong>
+              <div class="meter"><i></i></div>
+              <em>—</em>
+            </div>
+          </div>
+          <div class="result-foot">
+            <div class="alts" id="alts"></div>
+            <button id="btn-teach" class="btn btn-soft" type="button" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" /><path d="M18.5 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
+              Wrong? Teach it
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ─────────────────────────── inside the model ─────────────────────────── -->
+      <section class="col-insight" aria-label="Inside the model">
+        <div class="insight-head">
+          <div>
+            <h2>Inside the model</h2>
+            <p>Live values from the pipeline, frame by frame.</p>
+          </div>
+          <span class="live-dot" id="live-dot">live</span>
+        </div>
+
+        <div class="flow-wrap"><canvas id="flow" class="flow" aria-label="Pipeline overview"></canvas></div>
+
+        <div class="stages">
+          <article class="stage" id="st-capture" data-area="capture">
+            <header><span class="num">1</span><h3>Capture</h3><span class="tag" id="capture-tag">camera</span></header>
+            <canvas class="viz" id="cv-capture"></canvas>
+            <dl class="stats">
+              <div><dt>frame</dt><dd id="capture-res">—</dd></div>
+              <div><dt>detector rate</dt><dd id="capture-fps">—</dd></div>
+            </dl>
+          </article>
+
+          <article class="stage" id="st-detect" data-area="detect">
+            <header><span class="num">2</span><h3>Detect</h3><span class="tag">EfficientDet-Lite0 · COCO</span></header>
+            <canvas class="viz" id="cv-detect"></canvas>
+            <dl class="stats">
+              <div><dt>latency</dt><dd id="detect-ms">—</dd></div>
+              <div><dt>phone candidate</dt><dd id="detect-phone">—</dd></div>
+            </dl>
+            <ul class="det-list" id="detect-list"></ul>
+          </article>
+
+          <article class="stage" id="st-tensor" data-area="tensor">
+            <header><span class="num">3</span><h3>Crop → tensor</h3><span class="tag">1×3×256×256</span></header>
+            <div class="split">
+              <canvas class="viz square" id="cv-tensor"></canvas>
+              <canvas class="viz" id="cv-hist"></canvas>
+            </div>
+            <dl class="stats">
+              <div><dt>mean R·G·B</dt><dd id="tensor-mean">—</dd></div>
+              <div><dt>std</dt><dd id="tensor-std">—</dd></div>
+            </dl>
+          </article>
+
+          <article class="stage" id="st-encode" data-area="encode">
+            <header><span class="num">4</span><h3>Encode</h3><span class="tag" id="encode-tag">MobileCLIP-S0 image tower</span></header>
+            <canvas class="viz" id="cv-embed"></canvas>
+            <dl class="stats">
+              <div><dt>latency</dt><dd id="encode-ms">—</dd></div>
+              <div><dt>‖e‖ raw</dt><dd id="encode-norm">—</dd></div>
+              <div><dt>cos(eₜ, eₜ₋₁)</dt><dd id="encode-drift">—</dd></div>
+            </dl>
+          </article>
+
+          <article class="stage" id="st-match" data-area="match">
+            <header><span class="num">5</span><h3>Match against text prototypes</h3><span class="tag" id="match-tag">cosine similarity</span></header>
+            <div class="match-grid">
+              <div class="match-map">
+                <canvas class="viz" id="cv-map"></canvas>
+                <span class="caption">t-SNE map of the <b id="match-n">—</b> phone prototypes · dot size = probability</span>
+              </div>
+              <div class="match-side">
+                <canvas class="viz" id="cv-spectrum"></canvas>
+                <span class="caption">All classes ranked: bars = cosine, line = softmax(100·cos)</span>
+                <dl class="stats">
+                  <div><dt>best cos</dt><dd id="match-best">—</dd></div>
+                  <div><dt>margin to #2</dt><dd id="match-margin">—</dd></div>
+                  <div><dt>taught shots</dt><dd id="match-memory">0</dd></div>
+                </dl>
+              </div>
+            </div>
+          </article>
+
+          <article class="stage" id="st-decide" data-area="decide">
+            <header><span class="num">6</span><h3>Decide</h3><span class="tag">softmax · running average</span></header>
+            <div class="gates" id="gates"></div>
+            <span class="mini-label">top phones</span>
+            <ol class="topk" id="topk"></ol>
+            <div class="marginals">
+              <div><span class="mini-label">maker</span><canvas class="viz thin" id="cv-brands"></canvas></div>
+              <div><span class="mini-label">year</span><canvas class="viz short" id="cv-years"></canvas></div>
+              <div><span class="mini-label">confidence over time</span><canvas class="viz short" id="cv-stability"></canvas></div>
+            </div>
+          </article>
+
+          <article class="stage" id="st-evidence" data-area="evidence">
+            <header><span class="num">7</span><h3>Evidence</h3><span class="tag">occlusion test</span></header>
+            <canvas class="viz square" id="cv-evidence"></canvas>
+            <p class="explain" id="evidence-note">Every few seconds the crop is re-encoded with each of 16 tiles greyed out in turn. Green tiles support the answer; purple ones argue against it.</p>
+            <dl class="stats">
+              <div><dt>progress</dt><dd id="evidence-batch">—</dd></div>
+              <div><dt>latency</dt><dd id="evidence-ms">—</dd></div>
+            </dl>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="teach" class="teach">
+      <form method="dialog" class="teach-inner">
+        <header>
+          <h3>Teach PhoneLens</h3>
+          <button class="tool icon" value="cancel" aria-label="Close">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </header>
+        <p>
+          Pick the right phone. The last few views of it are stored on this device and used as extra
+          examples (a nearest-neighbour cache next to the text prototypes), so it is recognised next time.
+        </p>
+        <input type="search" id="teach-search" placeholder="Search e.g. “Pixel 8” or “2021”" autocomplete="off" />
+        <div class="teach-list" id="teach-list" role="listbox"></div>
+        <footer>
+          <span id="teach-count"></span>
+          <button class="btn btn-ghost small" id="teach-forget" type="button">Forget taught examples</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

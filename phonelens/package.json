@@ -1,0 +1,25 @@
+{
+  "name": "phonelens",
+  "version": "1.0.0",
+  "description": "Live, on-device phone recognition (maker, model, year) with a real-time view of what the model is doing.",
+  "scripts": {
+    "dev": "vite --host",
+    "dev:https": "vite --host --mode https",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "embeddings": "node scripts/build-embeddings.mjs",
+    "eval": "node scripts/eval.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@mediapipe/tasks-vision": "^1.2.3"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  },
+  "private": true,
+  "type": "module"
+}

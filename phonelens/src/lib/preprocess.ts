@@ -1,0 +1,107 @@
+import type { Box } from './types';
+
+export const INPUT_SIZE = 256;
+const PLANE = INPUT_SIZE * INPUT_SIZE;
+
+export interface Region {
+  /** Square crop in normalised source coordinates. */
+  box: Box;
+  sx: number;
+  sy: number;
+  side: number;
+}
+
+export interface TensorStats {
+  mean: [number, number, number];
+  std: [number, number, number];
+  /** 32-bin histograms per channel. */
+  hist: [Uint32Array, Uint32Array, Uint32Array];
+}
+
+export interface Prepared {
+  pixels: Float32Array;
+  image: ImageData;
+  stats: TensorStats;
+  region: Region;
+}
+
+/**
+ * Square crop around the phone (with some context), clamped to the frame.
+ * A square avoids the centre-crop MobileCLIP's processor would otherwise do,
+ * which on a tall phone would cut off the camera module.
+ */
+export function squareRegion(target: Box | null, W: number, H: number, margin = 1.2): Region {
+  let cx: number, cy: number, side: number;
+  if (target) {
+    cx = (target.x + target.w / 2) * W;
+    cy = (target.y + target.h / 2) * H;
+    side = Math.max(target.w * W, target.h * H) * margin;
+    side = Math.max(side, Math.min(W, H) * 0.25);
+  } else {
+    cx = W / 2;
+    cy = H / 2;
+    side = Math.min(W, H) * 0.72;
+  }
+  side = Math.min(side, W, H);
+  const sx = Math.min(Math.max(cx - side / 2, 0), W - side);
+  const sy = Math.min(Math.max(cy - side / 2, 0), H - side);
+  return { sx, sy, side, box: { x: sx / W, y: sy / H, w: side / W, h: side / H } };
+}
+
+export class Preprocessor {
+  private canvas = document.createElement('canvas');
+  private ctx: CanvasRenderingContext2D;
+
+  constructor() {
+    this.canvas.width = this.canvas.height = INPUT_SIZE;
+    this.ctx = this.canvas.getContext('2d', { willReadFrequently: true })!;
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.imageSmoothingQuality = 'high';
+  }
+
+  /** Crop → resize to 256² → CHW float32 in 0‥1 (MobileCLIP uses no mean/std normalisation). */
+  run(src: CanvasImageSource, region: Region): Prepared {
+    const { ctx } = this;
+    ctx.drawImage(src, region.sx, region.sy, region.side, region.side, 0, 0, INPUT_SIZE, INPUT_SIZE);
+    const image = ctx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE);
+    const d = image.data;
+    const pixels = new Float32Array(3 * PLANE);
+    const hist: [Uint32Array, Uint32Array, Uint32Array] = [new Uint32Array(32), new Uint32Array(32), new Uint32Array(32)];
+    const sum = [0, 0, 0];
+    const sq = [0, 0, 0];
+    for (let i = 0; i < PLANE; i++) {
+      for (let c = 0; c < 3; c++) {
+        const v = d[i * 4 + c];
+        const f = v / 255;
+        pixels[c * PLANE + i] = f;
+        sum[c] += f;
+        sq[c] += f * f;
+        hist[c][v >> 3]++;
+      }
+    }
+    const mean = sum.map((s) => s / PLANE) as [number, number, number];
+    const std = sq.map((s, c) => Math.sqrt(Math.max(s / PLANE - mean[c] * mean[c], 0))) as [number, number, number];
+    return { pixels, image, stats: { mean, std, hist }, region };
+  }
+}
+
+/**
+ * Occlusion sensitivity: copies of the crop with one grid cell greyed out
+ * each. Comparing their predictions with the original shows which regions
+ * the decision depends on.
+ */
+export function occlusionBatch(pixels: Float32Array, grid: number, cells: number[]): Float32Array {
+  const per = 3 * PLANE;
+  const out = new Float32Array(cells.length * per);
+  const cell = INPUT_SIZE / grid;
+  cells.forEach((k, n) => {
+    const off = n * per;
+    out.set(pixels, off);
+    const gx = k % grid, gy = Math.floor(k / grid);
+    const x0 = Math.round(gx * cell), x1 = Math.round((gx + 1) * cell);
+    const y0 = Math.round(gy * cell), y1 = Math.round((gy + 1) * cell);
+    for (let c = 0; c < 3; c++)
+      for (let y = y0; y < y1; y++) out.fill(0.5, off + c * PLANE + y * INPUT_SIZE + x0, off + c * PLANE + y * INPUT_SIZE + x1);
+  });
+  return out;
+}
