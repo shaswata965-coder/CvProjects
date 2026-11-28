@@ -46,10 +46,11 @@ export class Overlay {
     const id = sc.lastScore?.id;
     const identified = sc.state === 'identified' && id;
 
-    if (sc.mode === 'center' && region) {
+    if (!sc.tracked && region) {
+      // centre square: chosen by the user, or auto mode's fallback when the detector sees no phone
       const r = this.map(region.box, w, h);
       ctx.save();
-      ctx.fillStyle = 'rgba(42,35,66,0.28)';
+      ctx.fillStyle = sc.mode === 'center' ? 'rgba(42,35,66,0.28)' : 'rgba(42,35,66,0.12)';
       ctx.fillRect(0, 0, w, h);
       ctx.globalCompositeOperation = 'destination-out';
       rrect(ctx, r.x, r.y, r.w, r.h, 22);

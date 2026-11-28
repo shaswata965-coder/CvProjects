@@ -1,0 +1,33 @@
+{
+ "id": "siglip2-b16-256",
+ "name": "siglip2-base-patch16-256",
+ "label": "SigLIP2 B/16",
+ "source": "https://huggingface.co/google/siglip2-base-patch16-256",
+ "license": "Apache-2.0",
+ "kind": "siglip",
+ "size": 256,
+ "patch": 16,
+ "grid": 16,
+ "layers": 12,
+ "heads": 12,
+ "dim": 768,
+ "mean": [
+  0.5,
+  0.5,
+  0.5
+ ],
+ "std": [
+  0.5,
+  0.5,
+  0.5
+ ],
+ "weights": "int8 weight-only (MatMulNBits, block 32)",
+ "bytes": 114203235,
+ "parts": [
+  "model.2730e248b8.00.part",
+  "model.2730e248b8.01.part",
+  "model.2730e248b8.02.part",
+  "model.2730e248b8.03.part",
+  "model.2730e248b8.04.part"
+ ]
+}

@@ -7,12 +7,8 @@
     <meta name="description" content="Point your camera at a phone to identify its maker, model and year — on-device, with a live look inside the model." />
     <title>PhoneLens</title>
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
-      rel="stylesheet"
-    />
+    <!-- Makes the page cross-origin isolated on hosts that cannot set headers (multi-threaded WASM). -->
+    <script src="./coi.js"></script>
   </head>
   <body>
     <div class="backdrop" aria-hidden="true"></div>
@@ -176,11 +172,15 @@
             <ul class="det-list" id="detect-list"></ul>
           </article>
 
-          <article class="stage" id="st-tensor" data-area="tensor">
-            <header><span class="num">3</span><h3>Crop → tensor</h3><span class="tag">1×3×256×256</span></header>
-            <div class="split">
-              <canvas class="viz square" id="cv-tensor"></canvas>
-              <canvas class="viz" id="cv-hist"></canvas>
+          <article class="stage" id="st-tokens" data-area="tokens">
+            <header><span class="num">3</span><h3>Crop → tokens</h3><span class="tag" id="tokens-tag">patches</span></header>
+            <div class="tokens-grid">
+              <canvas class="viz square" id="cv-tokens"></canvas>
+              <div class="patch-zoom">
+                <canvas class="viz square" id="cv-patch"></canvas>
+                <canvas class="viz" id="cv-patchvec"></canvas>
+                <span class="caption">patch <b id="tokens-patch">—</b> as 3 rows (R·G·B) of normalised numbers — the vector a linear layer turns into a token</span>
+              </div>
             </div>
             <dl class="stats">
               <div><dt>mean R·G·B</dt><dd id="tensor-mean">—</dd></div>
@@ -188,10 +188,33 @@
             </dl>
           </article>
 
-          <article class="stage" id="st-encode" data-area="encode">
-            <header><span class="num">4</span><h3>Encode</h3><span class="tag" id="encode-tag">MobileCLIP-S0 image tower</span></header>
+          <article class="stage" id="st-attention" data-area="attention">
+            <header><span class="num">4</span><h3>Attention, layer by layer</h3><span class="tag" id="attn-tag">layers</span></header>
+            <canvas class="viz" id="cv-attn"></canvas>
+            <canvas class="viz" id="cv-attn-strip" title="Hover or tap a layer to hold it"></canvas>
+            <p class="explain">How much attention each patch receives in every transformer layer (averaged over heads), and the rollout <b>R</b> through all layers. Hover or tap a layer to hold it. Isolated bright dots off the phone are <i>attention sinks</i>: background tokens the network uses as scratch space.</p>
+          </article>
+
+          <article class="stage" id="st-heads" data-area="heads">
+            <header><span class="num">5</span><h3>Read-out heads</h3><span class="tag" id="heads-tag">pooling</span></header>
+            <canvas class="viz" id="cv-heads"></canvas>
+            <p class="explain">The final read-out gathers the image into one vector with several attention heads. Each head looks for different evidence: camera bump, logo, edges.</p>
+          </article>
+
+          <article class="stage" id="st-depth" data-area="depth">
+            <header><span class="num">6</span><h3>Decision through depth</h3><span class="tag">logit lens</span></header>
+            <canvas class="viz" id="cv-lens"></canvas>
+            <div class="legend"><span class="g">● P(final phone)</span><span class="p">● P(final maker)</span> if the model stopped after layer n</div>
+            <p class="explain" id="lens-note">Each layer's state is pushed through the final read-out and matched like the real output.</p>
+            <span class="mini-label">token norms · layers ↓ · patches →</span>
+            <canvas class="viz" id="cv-norms"></canvas>
+          </article>
+
+          <article class="stage" id="st-encode" data-area="embed">
+            <header><span class="num">7</span><h3>Embedding</h3><span class="tag" id="encode-tag">image tower</span></header>
             <canvas class="viz" id="cv-embed"></canvas>
             <dl class="stats">
+              <div><dt>dims</dt><dd id="embed-dims">—</dd></div>
               <div><dt>latency</dt><dd id="encode-ms">—</dd></div>
               <div><dt>‖e‖ raw</dt><dd id="encode-norm">—</dd></div>
               <div><dt>cos(eₜ, eₜ₋₁)</dt><dd id="encode-drift">—</dd></div>
@@ -199,7 +222,7 @@
           </article>
 
           <article class="stage" id="st-match" data-area="match">
-            <header><span class="num">5</span><h3>Match against text prototypes</h3><span class="tag" id="match-tag">cosine similarity</span></header>
+            <header><span class="num">8</span><h3>Match against text prototypes</h3><span class="tag" id="match-tag">cosine similarity</span></header>
             <div class="match-grid">
               <div class="match-map">
                 <canvas class="viz" id="cv-map"></canvas>
@@ -218,19 +241,29 @@
           </article>
 
           <article class="stage" id="st-decide" data-area="decide">
-            <header><span class="num">6</span><h3>Decide</h3><span class="tag">softmax · running average</span></header>
-            <div class="gates" id="gates"></div>
-            <span class="mini-label">top phones</span>
-            <ol class="topk" id="topk"></ol>
-            <div class="marginals">
-              <div><span class="mini-label">maker</span><canvas class="viz thin" id="cv-brands"></canvas></div>
-              <div><span class="mini-label">year</span><canvas class="viz short" id="cv-years"></canvas></div>
-              <div><span class="mini-label">confidence over time</span><canvas class="viz short" id="cv-stability"></canvas></div>
+            <header><span class="num">9</span><h3>Decide</h3><span class="tag">softmax · running average</span></header>
+            <div class="decide-grid">
+              <div>
+                <div class="gates" id="gates"></div>
+                <span class="mini-label">maker — two routes, multiplied</span>
+                <div class="routes" id="maker-routes"></div>
+                <div class="marginals">
+                  <div><span class="mini-label">maker (combined)</span><canvas class="viz thin" id="cv-brands"></canvas></div>
+                  <div><span class="mini-label">year</span><canvas class="viz short" id="cv-years"></canvas></div>
+                </div>
+              </div>
+              <div>
+                <span class="mini-label">top phones</span>
+                <ol class="topk" id="topk"></ol>
+                <div class="marginals">
+                  <div><span class="mini-label">confidence over time</span><canvas class="viz short" id="cv-stability"></canvas></div>
+                </div>
+              </div>
             </div>
           </article>
 
           <article class="stage" id="st-evidence" data-area="evidence">
-            <header><span class="num">7</span><h3>Evidence</h3><span class="tag">occlusion test</span></header>
+            <header><span class="num">10</span><h3>Evidence</h3><span class="tag">occlusion test</span></header>
             <canvas class="viz square" id="cv-evidence"></canvas>
             <p class="explain" id="evidence-note">Every few seconds the crop is re-encoded with each of 16 tiles greyed out in turn. Green tiles support the answer; purple ones argue against it.</p>
             <dl class="stats">

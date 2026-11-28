@@ -1,4 +1,5 @@
 import { displayName, type Classifier } from '../lib/classifier';
+import type { ModelConfig } from '../lib/model';
 import { isPhoneLabel } from '../lib/detector';
 import type { CropEvent, DetectEvent, EvidenceEvent, Scanner, ScoreEvent } from '../lib/scanner';
 import type { FrameSource } from '../lib/source';
@@ -10,6 +11,41 @@ const pct = (p: number) => `${(p * 100).toFixed(p >= 0.995 ? 0 : 1)}%`;
 const ms = (v: number) => (v >= 100 ? `${v.toFixed(0)} ms` : `${v.toFixed(1)} ms`);
 
 const EMBED_COLS = 32;
+const LAYER_MS = 650; // auto-play speed of the attention-by-layer view
+
+/** Sequential ramp for attention: soft lavender → purple → mint. */
+function ramp(t: number): [number, number, number] {
+  const a = [220, 208, 255], b = [139, 108, 246], c = [86, 204, 151];
+  const [x, y, k] = t < 0.55 ? [a, b, t / 0.55] : [b, c, (t - 0.55) / 0.45];
+  return [0, 1, 2].map((i) => Math.round(x[i] + (y[i] - x[i]) * k)) as [number, number, number];
+}
+
+const heatCanvas = document.createElement('canvas');
+/** Paints a grid×grid map (smoothly upscaled) — used for every attention view. */
+/**
+ * Colour range for a map: min → 97th percentile. ViTs park a lot of attention on a
+ * few background "sink" tokens; a plain min–max scale would make everything else invisible.
+ */
+function range(values: ArrayLike<number>, n: number): [number, number] {
+  const v = Array.from({ length: n }, (_, i) => values[i]).sort((a, b) => a - b);
+  return [v[0], v[Math.min(n - 1, Math.floor(n * 0.97))]];
+}
+
+function drawHeat(ctx: CanvasRenderingContext2D, values: ArrayLike<number>, grid: number, x: number, y: number, w: number, h: number, alpha = 0.85) {
+  const [lo, hi] = range(values, grid * grid);
+  heatCanvas.width = heatCanvas.height = grid;
+  const g = heatCanvas.getContext('2d')!;
+  const img = g.createImageData(grid, grid);
+  for (let i = 0; i < grid * grid; i++) {
+    const t = Math.min(1, (values[i] - lo) / (hi - lo || 1));
+    const [r, gg, b] = ramp(t);
+    img.data.set([r, gg, b, Math.round(255 * alpha * (0.12 + 0.88 * Math.pow(t, 0.9)))], i * 4);
+  }
+  g.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(heatCanvas, x, y, w, h);
+}
 const PURPLE_PKT = 'rgba(139,108,246,0.95)';
 const GREEN_PKT = 'rgba(52,179,126,0.95)';
 
@@ -28,8 +64,10 @@ export class Insight {
   private evidenceCanvas = document.createElement('canvas');
 
   // animated state
-  private embedShown = new Float32Array(512);
-  private embedTarget = new Float32Array(512);
+  private embedShown: Float32Array;
+  private embedTarget: Float32Array;
+  private lensRows: ReturnType<Classifier['lens']> | null = null;
+  private attnPinned: number | null = null;
   private spectrumShown: number[] = [];
   private probShown: number[] = [];
   private mapSize: Float32Array;
@@ -45,10 +83,31 @@ export class Insight {
     private scanner: Scanner,
     private source: FrameSource,
     private classifier: Classifier,
+    private cfg: ModelConfig,
   ) {
     this.mapSize = new Float32Array(classifier.size);
-    this.cropCanvas.width = this.cropCanvas.height = 256;
-    this.evidenceCanvas.width = this.evidenceCanvas.height = 256;
+    this.embedShown = new Float32Array(cfg.dim);
+    this.embedTarget = new Float32Array(cfg.dim);
+    this.cropCanvas.width = this.cropCanvas.height = cfg.size;
+    this.evidenceCanvas.width = this.evidenceCanvas.height = cfg.size;
+    const P = cfg.grid * cfg.grid;
+    $('tokens-tag').textContent = `${cfg.grid}×${cfg.grid} = ${P} patches of ${cfg.patch}²px`;
+    $('attn-tag').textContent = `${cfg.layers} layers × ${cfg.heads} heads`;
+    $('heads-tag').textContent = cfg.kind === 'siglip' ? 'attention-pooling head' : '[CLS] token, last layer';
+    $('embed-dims').textContent = `${cfg.dim}`;
+    this.flow.metric('Layers', `×${cfg.layers}`);
+    this.flow.metric('Tokens', `${P}`);
+    const strip = $('cv-attn-strip');
+    const pick = (ev: PointerEvent) => {
+      const r = strip.getBoundingClientRect();
+      return Math.min(cfg.layers, Math.max(0, Math.floor(((ev.clientX - r.left) / r.width) * (cfg.layers + 1))));
+    };
+    strip.addEventListener('pointermove', (ev) => ev.pointerType === 'mouse' && (this.attnPinned = pick(ev)));
+    strip.addEventListener('pointerleave', (ev) => ev.pointerType === 'mouse' && (this.attnPinned = null));
+    strip.addEventListener('click', (ev) => {
+      const k = pick(ev as PointerEvent);
+      this.attnPinned = this.attnPinned === k ? null : k;
+    });
     const ys = new Set(classifier.classes.filter((c) => c.year).map((c) => String(c.year)));
     this.years = [...ys].sort();
     this.computeCentroids();
@@ -87,8 +146,20 @@ export class Insight {
     $('match-memory').textContent = n ? `${n} (${this.classifier.taughtClasses} phones)` : '0';
   }
 
-  setEncoderInfo(device: string, dtype: string) {
-    $('encode-tag').textContent = `MobileCLIP-S0 · ${dtype} · ${device === 'webgpu' ? 'WebGPU' : 'WASM'}`;
+  setEncoderInfo(device: string, threads: number) {
+    $('encode-tag').textContent = `${this.cfg.label} · int8 · ${device === 'webgpu' ? 'WebGPU' : `WASM ×${threads}`}`;
+  }
+
+  /** New source: drop every visual that belonged to the previous one. */
+  clear() {
+    this.crop = null;
+    this.score = null;
+    this.evidence = null;
+    this.lensRows = null;
+    this.trail = [];
+    this.probe = this.probeTarget = null;
+    this.history = [];
+    for (const id of ['topk', 'gates', 'maker-routes']) $(id).innerHTML = '';
   }
 
   // ── event intake ──────────────────────────────────────────────────────────
@@ -120,18 +191,26 @@ export class Insight {
     const { mean, std } = e.prepared.stats;
     $('tensor-mean').textContent = mean.map((v) => v.toFixed(2)).join(' · ');
     $('tensor-std').textContent = std.map((v) => v.toFixed(2)).join(' · ');
-    this.flow.route(['Detect', 'Crop'], 140, GREEN_PKT, 4);
-    this.flow.metric('Crop', `${Math.round(e.prepared.region.side)}px→256`);
+    this.flow.route(['Detect', 'Tokens'], 140, GREEN_PKT, 4);
   }
 
   private onScore(e: ScoreEvent) {
     const prev = this.score;
     this.score = e;
     const r = e.result;
-    // flow: crop → encode (encoder latency) → match → decide
-    this.flow.route(['Crop', 'Encode', 'Match', 'Decide'], [Math.max(e.ms, 120), 140, 140], GREEN_PKT, 4);
-    this.flow.metric('Encode', ms(e.ms));
-    this.flow.metric('Match', `${this.classifier.size}×${this.classifier.dims}`);
+    // flow: tokens → transformer layers (measured latency) → read-out → match → decide
+    this.flow.route(['Tokens', 'Layers', 'Read-out', 'Match', 'Decide'], [Math.max(e.ms * 0.9, 120), Math.max(e.ms * 0.1, 100), 140, 140], GREEN_PKT, 4);
+    this.flow.metric('Layers', ms(e.ms));
+    this.flow.metric('Read-out', `${this.cfg.dim}-d`);
+    this.flow.metric('Match', `${this.classifier.size} phones`);
+    if (e.intro && e.id) {
+      this.lensRows = this.classifier.lens(e.intro.layerEmbeds, this.cfg.layers, e.id.index, e.id.brand);
+      const first = this.lensRows.findIndex((_, l) => this.lensRows!.slice(l).every((x) => x.top === e.id!.index));
+      $('lens-note').innerHTML =
+        first >= 0
+          ? `<b>${displayName(e.id.cls)}</b> becomes the top guess at layer <b>${first + 1}</b> and stays there.`
+          : `The top guess still changes in the last layer — the model is unsure.`;
+    }
     this.flow.metric('Decide', e.id ? pct(e.id.pModel) : '—');
 
     // encode
@@ -178,6 +257,15 @@ export class Insight {
 
   private renderTopK(e: ScoreEvent) {
     const r = e.result;
+    const chips = (arr: { key: string; p: number }[]) =>
+      arr
+        .slice(0, 2)
+        .map((b, k) => `<em class="${k === 0 ? 'lead' : ''}">${b.key}<small>${Math.round(b.p * 100)}%</small></em>`)
+        .join('');
+    $('maker-routes').innerHTML = `
+      <div><span>via its phones</span>${chips(r.brandsViaModels)}</div>
+      <div><span>via maker prompts</span>${chips(r.brandsViaHead)}</div>
+      <div class="combined"><span>combined</span>${chips(r.brands)}</div>`;
     const cls = this.classifier.classes;
     const ol = $('topk');
     const rows = r.order.slice(0, 5).map((i, rank) => {
@@ -231,7 +319,10 @@ export class Insight {
       if (vis('st-capture')) this.drawCapture();
       if (vis('st-detect')) this.drawDetect();
     }
-    if (vis('st-tensor')) this.drawTensor();
+    if (vis('st-tokens')) this.drawTokens();
+    if (vis('st-attention')) this.drawAttention(now);
+    if (vis('st-heads')) this.drawHeads();
+    if (vis('st-depth')) this.drawDepth();
     if (vis('st-encode')) this.drawEmbedding(dt);
     if (vis('st-match')) {
       this.drawMap(dt);
@@ -304,64 +395,235 @@ export class Insight {
     ctx.restore();
   }
 
-  private drawTensor() {
-    const s = surface($('cv-tensor') as HTMLCanvasElement);
-    const hs = surface($('cv-hist') as HTMLCanvasElement);
-    if (!s || !hs) return;
+  /** Lightened crop as a backdrop for heat maps. */
+  private backdrop(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, fade = 0.45) {
+    ctx.drawImage(this.cropCanvas, x, y, w, h);
+    ctx.fillStyle = `rgba(250,248,255,${fade})`;
+    ctx.fillRect(x, y, w, h);
+  }
+
+  private placeholder(ctx: CanvasRenderingContext2D, w: number, h: number, msg: string) {
+    ctx.fillStyle = C.faint;
+    rrect(ctx, 0, 0, w, h, 10);
+    ctx.fill();
+    text(ctx, msg, w / 2, h / 2, { align: 'center', base: 'middle', color: C.muted, size: 10 });
+  }
+
+  /** The crop cut into patches; the most-attended patch is zoomed and unrolled into its numbers. */
+  private drawTokens() {
+    const s = surface($('cv-tokens') as HTMLCanvasElement);
+    const zs = surface($('cv-patch') as HTMLCanvasElement);
+    const vs = surface($('cv-patchvec') as HTMLCanvasElement);
+    if (!s || !zs || !vs) return;
+    const { grid, size, patch } = this.cfg;
+    if (!this.crop) {
+      this.placeholder(s.ctx, s.w, s.h, 'waiting for a crop');
+      this.placeholder(zs.ctx, zs.w, zs.h, '');
+      this.placeholder(vs.ctx, vs.w, vs.h, '');
+      return;
+    }
+    // sweep over every patch: each one becomes a token the same way
+    const k = Math.floor(performance.now() / 350) % (grid * grid);
+    const px = k % grid, py = Math.floor(k / grid);
     {
       const { ctx, w, h } = s;
       rrect(ctx, 0, 0, w, h, 10);
       ctx.save();
       ctx.clip();
-      ctx.fillStyle = C.faint;
-      ctx.fillRect(0, 0, w, h);
-      if (this.crop) {
-        ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(this.cropCanvas, 0, 0, w, h);
-        // 8×8 patch grid, to hint that this is a tensor of numbers
-        ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-        ctx.lineWidth = 1;
-        for (let i = 1; i < 8; i++) {
-          ctx.beginPath();
-          ctx.moveTo((i * w) / 8, 0);
-          ctx.lineTo((i * w) / 8, h);
-          ctx.moveTo(0, (i * h) / 8);
-          ctx.lineTo(w, (i * h) / 8);
-          ctx.stroke();
-        }
-      } else {
-        text(ctx, 'waiting for a crop', w / 2, h / 2, { align: 'center', base: 'middle', color: C.muted, size: 10 });
+      ctx.drawImage(this.cropCanvas, 0, 0, w, h);
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1;
+      for (let i = 1; i < grid; i++) {
+        ctx.beginPath();
+        ctx.moveTo((i * w) / grid, 0);
+        ctx.lineTo((i * w) / grid, h);
+        ctx.moveTo(0, (i * h) / grid);
+        ctx.lineTo(w, (i * h) / grid);
+        ctx.stroke();
       }
+      ctx.strokeStyle = C.g400;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect((px * w) / grid, (py * h) / grid, w / grid, h / grid);
       ctx.restore();
     }
     {
-      const { ctx, w, h } = hs;
-      ctx.fillStyle = C.faint;
+      const { ctx, w, h } = zs;
+      ctx.imageSmoothingEnabled = false;
+      rrect(ctx, 0, 0, w, h, 8);
+      ctx.save();
+      ctx.clip();
+      ctx.drawImage(this.cropCanvas, px * patch, py * patch, patch, patch, 0, 0, w, h);
+      ctx.restore();
+      ctx.imageSmoothingEnabled = true;
+    }
+    {
+      // the patch as the model receives it: 3 × patch² normalised numbers
+      const { ctx, w, h } = vs;
+      const px3 = this.crop.prepared.pixels;
+      const n = patch * patch;
+      const rowH = (h - 4) / 3;
+      for (let c = 0; c < 3; c++)
+        for (let i = 0; i < n; i++) {
+          const yy = py * patch + Math.floor(i / patch), xx = px * patch + (i % patch);
+          const v = px3[c * size * size + yy * size + xx];
+          ctx.fillStyle = diverging(v);
+          ctx.fillRect((i / n) * w, c * (rowH + 2), w / n + 0.6, rowH);
+        }
+    }
+    $('tokens-patch').textContent = `#${k + 1} (row ${py + 1}, col ${px + 1})`;
+  }
+
+  /** Attention paid to each patch, layer by layer (auto-plays; hover or tap a layer to hold it). */
+  private drawAttention(now: number) {
+    const big = surface($('cv-attn') as HTMLCanvasElement);
+    const strip = surface($('cv-attn-strip') as HTMLCanvasElement);
+    if (!big || !strip) return;
+    const { grid, layers } = this.cfg;
+    const intro = this.score?.intro;
+    if (!intro || !this.crop) {
+      this.placeholder(big.ctx, big.w, big.h, 'waiting for the first pass');
+      this.placeholder(strip.ctx, strip.w, strip.h, '');
+      return;
+    }
+    const P = grid * grid;
+    const n = layers + 1; // + rollout
+    const sel = this.attnPinned ?? Math.floor(now / LAYER_MS) % n;
+    const mapOf = (l: number) => (l < layers ? intro.layerAttn.subarray(l * P, (l + 1) * P) : intro.rollout);
+    {
+      const { ctx, w, h } = big;
       rrect(ctx, 0, 0, w, h, 10);
+      ctx.save();
+      ctx.clip();
+      this.backdrop(ctx, 0, 0, w, h);
+      drawHeat(ctx, mapOf(sel), grid, 0, 0, w, h);
+      ctx.restore();
+      const label = sel < layers ? `layer ${sel + 1} / ${layers}` : 'rollout (all layers)';
+      ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+      const tw = ctx.measureText(label).width + 14;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      rrect(ctx, 8, 8, tw, 20, 10);
       ctx.fill();
-      if (!this.crop) return;
-      const hist = this.crop.prepared.stats.hist;
-      const max = Math.max(...hist.flatMap((a) => Array.from(a)), 1);
-      const colors = ['rgba(240,120,150,', 'rgba(52,179,126,', 'rgba(115,83,230,'];
-      const pad = 6;
-      hist.forEach((bins, c) => {
+      text(ctx, label, 15, 22, { size: 11, weight: 700, color: C.p600 });
+    }
+    {
+      const { ctx, w, h } = strip;
+      const gap = 3;
+      const cw = (w - gap * (n - 1)) / n;
+      const side = Math.min(cw, h - 12);
+      for (let l = 0; l < n; l++) {
+        const x = l * (cw + gap);
+        ctx.save();
+        rrect(ctx, x, 0, side, side, 4);
+        ctx.clip();
+        this.backdrop(ctx, x, 0, side, side, 0.55);
+        drawHeat(ctx, mapOf(l), grid, x, 0, side, side);
+        ctx.restore();
+        if (l === sel) {
+          ctx.strokeStyle = C.g500;
+          ctx.lineWidth = 2;
+          rrect(ctx, x + 1, 1, side - 2, side - 2, 4);
+          ctx.stroke();
+        }
+        text(ctx, l < layers ? String(l + 1) : 'R', x + side / 2, side + 10, { size: 9, color: l === sel ? C.g600 : C.muted, align: 'center', weight: 600, mono: true });
+      }
+    }
+  }
+
+  /** One map per read-out head. */
+  private drawHeads() {
+    const s = surface($('cv-heads') as HTMLCanvasElement);
+    if (!s) return;
+    const { ctx, w, h } = s;
+    const { grid, heads } = this.cfg;
+    const intro = this.score?.intro;
+    if (!intro || !this.crop) return this.placeholder(ctx, w, h, 'waiting for the first pass');
+    const cols = 4;
+    const rows = Math.ceil(heads / cols);
+    const gap = 4;
+    const side = Math.min((w - gap * (cols - 1)) / cols, (h - (rows - 1) * gap) / rows);
+    const P = grid * grid;
+    for (let k = 0; k < heads; k++) {
+      const x = (k % cols) * (side + gap), y = Math.floor(k / cols) * (side + gap);
+      ctx.save();
+      rrect(ctx, x, y, side, side, 5);
+      ctx.clip();
+      this.backdrop(ctx, x, y, side, side, 0.72);
+      drawHeat(ctx, intro.headAttn.subarray(k * P, (k + 1) * P), grid, x, y, side, side, 0.95);
+      ctx.restore();
+      text(ctx, `h${k + 1}`, x + 4, y + 11, { size: 9, weight: 700, color: C.ink, mono: true });
+    }
+  }
+
+  /** Logit lens through the layers + token-norm matrix. */
+  private drawDepth() {
+    const s = surface($('cv-lens') as HTMLCanvasElement);
+    const ns = surface($('cv-norms') as HTMLCanvasElement);
+    if (!s || !ns) return;
+    const { layers, grid } = this.cfg;
+    const rows = this.lensRows;
+    const intro = this.score?.intro;
+    if (!rows || !intro) {
+      this.placeholder(s.ctx, s.w, s.h, 'waiting for the first pass');
+      this.placeholder(ns.ctx, ns.w, ns.h, '');
+      return;
+    }
+    {
+      const { ctx, w, h } = s;
+      const pl = 26, pr = 8, pt = 8, pb = 16;
+      const X = (l: number) => pl + (l / (layers - 1)) * (w - pl - pr);
+      const Y = (p: number) => pt + (1 - p) * (h - pt - pb);
+      ctx.strokeStyle = C.line;
+      ctx.lineWidth = 1;
+      for (const p of [0, 0.5, 1]) {
         ctx.beginPath();
-        ctx.moveTo(pad, h - pad);
-        bins.forEach((v, i) => {
-          const x = pad + (i / (bins.length - 1)) * (w - 2 * pad);
-          ctx.lineTo(x, h - pad - Math.sqrt(v / max) * (h - 2 * pad - 10));
-        });
-        ctx.lineTo(w - pad, h - pad);
-        ctx.closePath();
-        ctx.fillStyle = colors[c] + '0.16)';
-        ctx.fill();
-        ctx.strokeStyle = colors[c] + '0.9)';
-        ctx.lineWidth = 1.4;
+        ctx.moveTo(pl, Y(p));
+        ctx.lineTo(w - pr, Y(p));
         ctx.stroke();
-      });
-      text(ctx, '0', pad, 12, { size: 9, color: C.muted, mono: true });
-      text(ctx, '1', w - pad, 12, { size: 9, color: C.muted, mono: true, align: 'right' });
-      text(ctx, 'R G B histogram', w / 2, 12, { size: 9, color: C.muted, align: 'center' });
+        text(ctx, `${p * 100}%`, pl - 4, Y(p) + 3, { size: 8.5, color: C.muted, align: 'right', mono: true });
+      }
+      const series: [keyof (typeof rows)[number], string][] = [
+        ['pBrand', C.p500],
+        ['pClass', C.g500],
+      ];
+      for (const [key, color] of series) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        rows.forEach((r, l) => (l ? ctx.lineTo(X(l), Y(r[key] as number)) : ctx.moveTo(X(l), Y(r[key] as number))));
+        ctx.stroke();
+        rows.forEach((r, l) => {
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(X(l), Y(r[key] as number), 2.6, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+      for (let l = 0; l < layers; l++) text(ctx, String(l + 1), X(l), h - 3, { size: 8.5, color: C.muted, align: 'center', mono: true });
+    }
+    {
+      // layers × patches: how strongly every token is activated after every layer
+      const { ctx, w, h } = ns;
+      const P = grid * grid;
+      const img = ctx.createImageData(P, layers);
+      for (let l = 0; l < layers; l++) {
+        const row = intro.tokenNorms.subarray(l * P, (l + 1) * P);
+        const [lo, hi] = range(row, P);
+        for (let i = 0; i < P; i++) {
+          const t = Math.min(1, (row[i] - lo) / (hi - lo || 1));
+          const [r, g, b] = ramp(t);
+          img.data.set([r, g, b, Math.round(60 + 195 * t)], (l * P + i) * 4);
+        }
+      }
+      heatCanvas.width = P;
+      heatCanvas.height = layers;
+      heatCanvas.getContext('2d')!.putImageData(img, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      rrect(ctx, 0, 0, w, h, 6);
+      ctx.save();
+      ctx.clip();
+      ctx.drawImage(heatCanvas, 0, 0, w, h);
+      ctx.restore();
+      ctx.imageSmoothingEnabled = true;
     }
   }
 

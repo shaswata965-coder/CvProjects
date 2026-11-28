@@ -1,49 +1,78 @@
 /// <reference lib="webworker" />
 /**
- * Runs MobileCLIP's image tower off the main thread.
- * WebGPU when available, otherwise WebAssembly. The fp16 weights (23 MB)
- * produce the same embeddings as fp32; the int8 export does not, so we
- * never use it.
+ * Runs the vision transformer off the main thread with ONNX Runtime Web.
+ *
+ * The ONNX graph was exported by scripts/export_model.py with extra outputs
+ * besides the embedding (attention per layer, per read-out head, attention
+ * rollout, a per-layer "logit lens" and token norms), so the UI can show what
+ * happens inside the network on every frame.
+ *
+ * WebGPU when available and fast, otherwise multi-threaded WebAssembly
+ * (threads need a cross-origin-isolated page; see public/coi.js).
  */
-import { CLIPVisionModelWithProjection, Tensor, env } from '@huggingface/transformers';
-
-env.allowLocalModels = false;
-
-const INPUT_SIZE = 256;
+import * as ort from 'onnxruntime-web/webgpu';
+import type { ModelConfig } from './model';
 
 type Device = 'webgpu' | 'wasm';
-type Dtype = 'fp16' | 'fp32';
+let session: ort.InferenceSession | null = null;
+let cfg: ModelConfig | null = null;
 
-let model: Awaited<ReturnType<typeof CLIPVisionModelWithProjection.from_pretrained>> | null = null;
+const CACHE = 'phonelens-models-v1';
 
-async function gpuInfo(): Promise<{ ok: boolean; f16: boolean }> {
+/** Downloads the model parts (cached with the Cache API), reporting progress. */
+async function fetchModel(base: string, c: ModelConfig): Promise<Uint8Array> {
+  const cache = await caches.open(CACHE).catch(() => null);
+  const out = new Uint8Array(c.bytes);
+  let offset = 0;
+  for (const part of c.parts) {
+    const url = new URL(part, base).href;
+    let res = (await cache?.match(url)) ?? null;
+    const cached = !!res;
+    if (!res) {
+      res = await fetch(url);
+      if (!res.ok) throw new Error(`Could not download ${part} (${res.status})`);
+    }
+    const reader = res.clone().body!.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (offset + value.length > c.bytes) throw new Error('Model file is larger than expected');
+      out.set(value, offset);
+      offset += value.length;
+      postMessage({ type: 'progress', loaded: offset, total: c.bytes, cached });
+    }
+    if (!cached && cache) await cache.put(url, res).catch(() => {});
+  }
+  if (offset !== c.bytes) throw new Error('Model download was incomplete');
+  return out;
+}
+
+async function gpuOk() {
   try {
     const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
-    if (!gpu) return { ok: false, f16: false };
-    const adapter = await gpu.requestAdapter();
-    return { ok: !!adapter, f16: !!adapter?.features.has('shader-f16') };
+    const adapter = gpu && (await gpu.requestAdapter());
+    if (!adapter) return false;
+    // A software rasteriser (e.g. SwiftShader) is much slower than WASM.
+    const info = (adapter as GPUAdapter & { info?: GPUAdapterInfo; isFallbackAdapter?: boolean }).info;
+    const fallback = (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter || (info as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter;
+    return !fallback && !/swiftshader/i.test(`${info?.vendor} ${info?.architecture} ${info?.description}`);
   } catch {
-    return { ok: false, f16: false };
+    return false;
   }
 }
 
-async function load(id: string, device: Device, dtype: Dtype) {
-  return CLIPVisionModelWithProjection.from_pretrained(id, {
-    device,
-    dtype,
-    progress_callback: (p: { status: string; file?: string; loaded?: number; total?: number }) => {
-      if (p.status === 'progress' && p.file?.endsWith('.onnx')) {
-        postMessage({ type: 'progress', file: p.file, loaded: p.loaded ?? 0, total: p.total ?? 0 });
-      }
-    },
-  });
+function create(bytes: Uint8Array, device: Device) {
+  return ort.InferenceSession.create(bytes, { executionProviders: [device], graphOptimizationLevel: 'all' });
 }
 
-async function run(pixels: Float32Array, batch: number) {
-  const input = new Tensor('float32', pixels, [batch, 3, INPUT_SIZE, INPUT_SIZE]);
-  const out = await model!({ pixel_values: input });
-  const embeds = out.image_embeds as Tensor;
-  return new Float32Array(embeds.data as Float32Array);
+/** Warm-up (shader compilation, allocation), then time one pass. */
+async function timeOne(s: ort.InferenceSession) {
+  const size = cfg!.size;
+  const x = new ort.Tensor('float32', new Float32Array(3 * size * size), [1, 3, size, size]);
+  await s.run({ pixel_values: x });
+  const t0 = performance.now();
+  await s.run({ pixel_values: x });
+  return performance.now() - t0;
 }
 
 self.onmessage = async (ev: MessageEvent) => {
@@ -51,43 +80,63 @@ self.onmessage = async (ev: MessageEvent) => {
   try {
     if (msg.type === 'init') {
       const t0 = performance.now();
-      const gpu = msg.device === 'wasm' ? { ok: false, f16: false } : await gpuInfo();
-      const attempts: [Device, Dtype][] = gpu.ok ? [['webgpu', gpu.f16 ? 'fp16' : 'fp32'], ['wasm', 'fp16']] : [['wasm', 'fp16']];
-      const blank = () => new Float32Array(3 * INPUT_SIZE * INPUT_SIZE).fill(0.5);
+      cfg = msg.config as ModelConfig;
+      ort.env.wasm.wasmPaths = msg.ortBase;
+      ort.env.wasm.numThreads = msg.threads ?? (self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1);
+      const bytes = await fetchModel(msg.base, cfg);
+      postMessage({ type: 'progress', loaded: cfg.bytes, total: cfg.bytes, cached: true, stage: 'compiling' });
+      const order: Device[] = msg.device ? [msg.device] : (await gpuOk()) ? ['webgpu', 'wasm'] : ['wasm'];
+      const timings: Partial<Record<Device, number>> = {};
       let lastError: unknown;
-      let gpuMs = Infinity;
-      for (const [device, dtype] of attempts) {
+      for (const device of order) {
         try {
-          model = await load(msg.model, device, dtype);
-          await run(blank(), 1); // warm-up: shader compilation / allocation
-          const t1 = performance.now();
-          await run(blank(), 1);
-          const ms = performance.now() - t1;
-          // A software WebGPU adapter can be far slower than WASM; if the GPU
-          // run was slow, try WASM and keep whichever is faster.
-          if (device === 'webgpu' && ms > 250 && msg.device !== 'webgpu') {
-            gpuMs = ms;
-            continue;
+          const s = await create(bytes, device);
+          timings[device] = await timeOne(s);
+          if (session) {
+            // keep whichever backend is faster
+            if (timings[device]! < timings.webgpu!) {
+              await session.release();
+              session = s;
+            } else await s.release();
+            break;
           }
-          if (device === 'wasm' && ms > gpuMs) {
-            model = await load(msg.model, 'webgpu', attempts[0][1]);
-            postMessage({ type: 'ready', device: 'webgpu', dtype: attempts[0][1], ms: performance.now() - t0 });
-            return;
-          }
-          postMessage({ type: 'ready', device, dtype, ms: performance.now() - t0 });
-          return;
+          session = s;
+          // A real GPU is fast; a software WebGPU adapter can be far slower than
+          // WASM, so in that case also try WASM.
+          if (device === 'webgpu' && timings.webgpu! <= 300) break;
         } catch (e) {
           lastError = e;
-          model = null;
         }
       }
-      throw lastError;
+      if (!session) throw lastError ?? new Error('No ONNX Runtime backend available');
+      const device: Device = timings.wasm !== undefined && (timings.webgpu === undefined || timings.wasm < timings.webgpu) ? 'wasm' : 'webgpu';
+      postMessage({ type: 'ready', device, threads: device === 'wasm' ? ort.env.wasm.numThreads : 0, ms: performance.now() - t0 });
+      return;
     }
+
     if (msg.type === 'encode') {
+      const c = cfg!;
       const t0 = performance.now();
-      const embeds = await run(msg.pixels, msg.batch);
+      const input = new ort.Tensor('float32', msg.pixels as Float32Array, [msg.batch, 3, c.size, c.size]);
+      const r = await session!.run({ pixel_values: input });
       const ms = performance.now() - t0;
-      postMessage({ type: 'encoded', id: msg.id, embeds, ms }, [embeds.buffer]);
+      const f = (k: string, n: number) => new Float32Array((r[k].data as Float32Array).subarray(0, n));
+      const embeds = new Float32Array(r.image_embeds.data as Float32Array);
+      // Internals are only needed for the first image of a batch (the live view).
+      const P = c.grid * c.grid, L = c.layers, H = c.heads, D = c.dim;
+      const intro = msg.introspect
+        ? {
+            layerAttn: f('layer_attn', L * P),
+            headAttn: f('head_attn', H * P),
+            rollout: f('rollout', P),
+            layerEmbeds: f('layer_embeds', L * D),
+            tokenNorms: f('token_norms', L * P),
+          }
+        : null;
+      Object.values(r).forEach((t) => t.dispose?.());
+      const transfer: Transferable[] = [embeds.buffer];
+      if (intro) Object.values(intro).forEach((a) => transfer.push(a.buffer));
+      postMessage({ type: 'encoded', id: msg.id, embeds, intro, ms }, transfer);
     }
   } catch (e) {
     postMessage({ type: 'error', id: msg.id, message: e instanceof Error ? e.message : String(e) });

@@ -1,0 +1,11 @@
+# Offline tooling (model export, text prototypes, benchmark). The web app itself needs none of this.
+# CPU-only torch is enough:  pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.5
+transformers>=4.50
+sentencepiece
+protobuf
+onnx>=1.17
+onnxruntime>=1.20
+pillow
+numpy
+scikit-learn

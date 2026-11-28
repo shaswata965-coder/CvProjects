@@ -1,39 +1,88 @@
 # PhoneLens
 
 Point a camera at a phone and PhoneLens tells you its **maker, model and release year**. Beside the
-live feed, a panel shows **what the model is doing, frame by frame**, drawn from the pipeline's
-actual intermediate values.
+live feed, a panel shows **what the vision transformer is doing, frame by frame**: how the crop is cut
+into tokens, where each of its 12 layers looks, what its read-out heads attend to, at which depth the
+answer appears, and which parts of the phone the decision rests on. All of it comes from the model's
+real intermediate values.
 
 Everything runs in the browser. Frames never leave the device.
 
 ```
-camera ──► EfficientDet-Lite0 ──► square crop ──► MobileCLIP-S0 ──► cosine vs 156 ──► softmax ──► maker / model / year
- frame      "where's the phone?"    256×256 tensor   image tower       text prototypes    + running
-                                                     → 512-d vector                       average
+camera ─► EfficientDet-Lite0 ─► square crop ─► SigLIP2 B/16 (open weights) ─────────► 768-d embedding ─► cosine vs 275 phones ─► maker / model / year
+           finds the phone       256×256 =      12 layers × 12 heads, exported              + 17 maker prompts
+                                 16×16 patches  with attention, logit lens, token norms     + "back or screen?" checks
 ```
 
-## How it works
+## The model: SigLIP2 B/16, open weights
 
-| # | Stage | What happens | What the panel shows (live) |
-|---|-------|--------------|------------------------------|
-| 1 | **Capture** | `getUserMedia` (rear camera by default) | the raw frame, resolution, rate |
-| 2 | **Detect** | MediaPipe **EfficientDet-Lite0** (COCO) finds the phone. COCO detectors often call a hand-held phone a “remote”, so both labels count. | every box the detector returned, with scores and latency |
-| 3 | **Crop → tensor** | A square crop around the phone, resized to 256×256 and scaled to 0‥1. This is exactly MobileCLIP's input. | the actual tensor as an image, RGB histograms, mean/std |
-| 4 | **Encode** | **MobileCLIP-S0** image tower (Apple, ~11 M params, fp16, 23 MB) in a Web Worker on **WebGPU**, falling back to **WASM** | the 512-d embedding as a heat-grid, latency, frame-to-frame cosine |
-| 5 | **Match** | Cosine similarity against 156 *text prototypes*, one per phone, precomputed with MobileCLIP's text tower from prompts like “a photo of the back of the Google Pixel 7 Pro” and a short visual description | t-SNE map of all prototypes with the probability mass moving over it, and every cosine ranked next to its softmax |
-| 6 | **Decide** | `softmax(100 · cos)` and an exponential running average across frames. Maker and year are **marginals** (summed over models), so each gets its own honest confidence. Two zero-shot checks reuse the same embedding: *phone in view?* and *back or screen?* | top-5 with cosine and probability (bar = averaged, tick = this frame), maker and year distributions, confidence over time |
-| 7 | **Evidence** | Occlusion test: the crop is re-encoded with each of 16 tiles greyed out in turn. The drop in log P(answer) shows which regions the decision rests on. These passes are interleaved with live ones. | the crop with a green/purple attribution grid, filling in as passes complete |
+[SigLIP2](https://huggingface.co/google/siglip2-base-patch16-256) (Google, **Apache-2.0**) is a
+vision-language model: it maps images and text into the same space, so a photo can be matched with
+descriptions like *"a photo of the back of the OPPO Find X6 Pro"* without any phone-specific training.
 
-The pipeline strip above the cards sends a packet along each edge whenever real work happens, timed by
-the measured latencies. Detector packets (purple) and encoder packets (green) flow at their true rates.
+`scripts/export_model.py` exports its vision tower to ONNX **with extra outputs** for the UI:
+attention per layer, attention of every read-out head, attention rollout, a per-layer *logit lens*
+(each layer's state through the final read-out), and token norms. Weights are int8 weight-only
+(`MatMulNBits`, block 32): **114 MB**, with embeddings matching fp32 at cosine similarity 0.9999. The
+file is split into parts under 25 MB so any static host can serve it.
 
-### Teaching
+It runs with ONNX Runtime Web on **WebGPU** when available, otherwise on **multi-threaded WebAssembly**.
+Threads need cross-origin isolation: `vercel.json` sets the headers, and `public/coi.js` provides it
+on GitHub Pages.
 
-Zero-shot recognition of exact phone models is hard (see *Accuracy* below). If a guess is wrong, tap
-**Wrong? Teach it** and pick the right phone. The last few embeddings of that phone are stored in
-`localStorage` and used as a nearest-neighbour cache next to the text prototypes (Tip-Adapter style:
-`+α·exp(-β(1−cos))` logits). The phone you showed it is then recognised reliably on that device. The
-Decide card marks boosted entries with `+x.x`.
+### Why not the earlier model? The benchmark
+
+We tested 9 open models zero-shot on **1,217 real marketplace photos** of phones from 15 makers
+(OPPO, vivo, realme, OnePlus, Xiaomi/Redmi/POCO, Huawei, Honor, Tecno, Infinix, Samsung, Motorola,
+Apple, Google, Nothing, Sony). The photos are from the
+[lalafo.kg phones dataset](https://huggingface.co/datasets/aiacademy-kg/lalafo-kg-phones), used for
+evaluation only and not redistributed. Below: maker accuracy on the 731 photos that show the back of
+the phone, which is what the app asks for.
+
+| Model | Licence | Maker, whole photo | Maker, cropped like the app | Per listing (2 photos) | Exact model, top-5 |
+|---|---|---:|---:|---:|---:|
+| MobileCLIP-S0 (previous version) | Apple research | 38% | 51% | 55% | 21% |
+| TinyCLIP 61M/32 | MIT | 41% | — | — | 26%¹ |
+| OpenAI CLIP B/16 | MIT | 43% | — | — | 13%¹ |
+| LAION CLIP B/32 | MIT | 48% | — | — | 27%¹ |
+| SigLIP B/16-224 | Apache-2.0 | 67% | 72% | 75% | 55% |
+| SigLIP2 B/32-256 | Apache-2.0 | 54% | — | — | 54%¹ |
+| **SigLIP2 B/16-256 (used)** | Apache-2.0 | 68%² | **77%** | **82%** | **66%** |
+
+¹ whole photo. ² the 224-pixel version. Exact-model scores count only photos whose model is in the catalogue (215).
+The used model's row includes the app's maker weighting (about +1 point); the other rows weight both maker routes equally.
+
+**Per maker** (SigLIP2 B/16-256, cropped, back visible):
+
+| ≥ 85% | 75–85% | 65–75% | ≤ 60% |
+|---|---|---|---|
+| Apple 95%, Samsung 92%, Google 87% (Sony 94%, Motorola 100%: < 20 photos each) | realme 84%, Xiaomi 84%, Honor 78%, OnePlus 77% | OPPO 70%, Huawei 69%, vivo 67% | Tecno 52%, Infinix 50% (Nothing 61%: < 20 photos) |
+
+**How reliable is it?** Apple, Samsung, Google, Xiaomi and realme are recognised reliably. OPPO, vivo
+and Huawei are right about two-thirds of the time from a single photo. Tecno and Infinix are about a
+coin flip. Combining views helps: per listing (two photos) the maker is right 82% of the time, and the
+live app averages many frames. Exact models are much harder. The right one is in the top 5 about
+two-thirds of the time, but siblings (Pro vs Pro Max, A54 vs A55) often look identical. Phones newer
+than the model's training data are matched only through their visual description.
+
+**Teach it.** If a guess is wrong, *Wrong? Teach it* stores a few embeddings of that phone on the
+device as a nearest-neighbour cache. After one correction, that phone is usually recognised with high
+confidence.
+
+## How it works (and what the panel shows)
+
+| # | Stage | What happens | Live in the panel |
+|---|---|---|---|
+| 1 | Capture | camera (rear by default), or a photo / video file | raw frame |
+| 2 | Detect | MediaPipe EfficientDet-Lite0 (COCO) finds the phone; "remote" counts too. If it finds nothing for ~1 s, the model looks at the centre and the zero-shot *phone in view?* check decides. | all boxes and scores |
+| 3 | Tokens | square crop → 256×256 → normalised → 16×16 patches of 16×16 px | the crop cut into patches; patches unrolled into their 768 numbers in turn |
+| 4 | Attention by layer | 12 transformer layers | how much attention every patch receives in each layer, plus the rollout through all layers (auto-plays; hover or tap to hold) |
+| 5 | Read-out heads | SigLIP's attention-pooling head gathers the image into one vector | the attention map of each of its 12 heads |
+| 6 | Depth | logit lens: each layer's state through the final read-out, then matched | P(final phone) and P(final maker) layer by layer; token norms (layers × patches) |
+| 7 | Embedding | 768-d, L2-normalised | heat grid; latency; frame-to-frame cosine |
+| 8 | Match | cosine against 275 phone prototypes and 17 maker prototypes (text tower, precomputed) | t-SNE map with the probability mass; all cosines ranked with their softmax |
+| 9 | Decide | maker = (sum over its phones)^½ × (direct maker prompts); phones re-weighted to agree; running average over frames | gates, both maker routes, top 5, year distribution, confidence over time |
+| 10 | Evidence | occlusion test: tiles greyed out in turn, drop in log-probability (4×4 on fast devices, 3×3 on slow), between live frames | green/purple attribution grid |
 
 ## Run it
 
@@ -43,64 +92,56 @@ npm install
 npm run dev          # http://localhost:5173 — camera works on localhost
 ```
 
-**On a phone:** browsers only allow the camera on secure origins.
+**On a phone** the camera needs HTTPS:
 
-- `npm run dev:https` serves the app over HTTPS on your LAN (self-signed certificate; accept the warning).
-  Open the printed `https://192.168.x.x:5173` on the phone.
-- Or deploy the static build (`npm run build` → `dist/`) to any HTTPS host. The repo includes a
-  GitHub Pages workflow (`.github/workflows/phonelens-pages.yml`). Enable *Settings → Pages → Source:
-  GitHub Actions* and push to `main`.
+- `npm run dev:https` serves over HTTPS on your LAN (self-signed; accept the warning) → open the printed `https://192.168.x.x:5173`.
+- Or deploy (see below). No phone handy? **Use a photo or video** runs the same pipeline on a file.
 
-No phone handy? **Use a photo or video** runs the same pipeline on a file.
+Debug overrides: `?device=wasm|webgpu`, `?threads=N`, `?detector=cpu|gpu`. <kbd>Space</kbd> freezes a frame.
 
-Debug overrides: `?device=wasm|webgpu` (encoder backend) and `?detector=cpu|gpu`. By default both
-benchmark themselves and pick the faster path. Press <kbd>Space</kbd> to freeze a frame and inspect the panel.
+The first visit downloads ~130 MB (model + runtimes). The model is then cached in the browser.
 
-The first visit downloads about 30 MB of model weights (from Hugging Face and Google's model storage) plus the WebAssembly runtimes.
-The browser caches them after that.
+## Deploy
 
-## Accuracy, honestly
+It's a static site (`npm run build` → `dist/`).
 
-MobileCLIP learned phone names from web captions, so:
+- **Vercel:** import the repository. The root `vercel.json` builds `phonelens/` and sets the
+  cross-origin-isolation headers. Nothing to configure.
+- **GitHub Pages:** *Settings → Pages → Source: GitHub Actions*; `.github/workflows/phonelens-pages.yml`
+  deploys on every push to `main`. The first load reloads once while `coi.js` enables isolation.
 
-- **Maker** is usually right: 8/12 on a small, messy set of Wikimedia photos (`npm run eval`).
-- **Exact model** is much harder: 1/12 top-1 and 3/12 top-5 on the same photos. Siblings like the
-  iPhone 14 Pro and 14 Pro Max look the same on camera, and phones newer than the model's training
-  data (roughly 2023 onwards) are only recognisable through the visual descriptions in the catalogue.
-- **Year** comes from the catalogue entry of the predicted model. Its confidence is the probability
-  mass summed over all phones from that year.
-- The **back** of a phone is far more informative than the screen. The app detects the screen side and
-  asks you to turn the phone over.
-
-The UI reports each field's own confidence instead of hiding uncertainty, and *teaching* fixes misses
-for phones you care about.
-
-## Customise the catalogue
-
-`catalog/phones.json` lists every phone (`brand`, `model`, `year`, `look`) plus the zero-shot gates.
-After editing it, rebuild the prototypes:
+## Re-export the model, edit the catalogue, re-run the benchmark
 
 ```bash
-npm run embeddings   # downloads the text tower once (~170 MB), writes public/embeddings/*
-npm run eval -- path/to/photos   # files named <class-id>_N.jpg are scored
+python -m venv .venv && . .venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -r scripts/requirements.txt
+
+python scripts/export_model.py google/siglip2-base-patch16-256 siglip2-b16-256 "SigLIP2 B/16"   # → public/models/
+python scripts/build_prototypes.py google/siglip2-base-patch16-256 siglip2-b16-256             # → public/embeddings/
+python scripts/benchmark.py manifest.json google/siglip2-base-patch16-256 [other models…]
 ```
+
+`catalog/phones.json` holds the phones (`brand`, `model`, `year`, `look`), the direct maker prompts
+and the zero-shot gates. Rebuild the prototypes after editing it. Any CLIP or SigLIP checkpoint on
+Hugging Face works with these scripts; point `MODEL_ID` in `src/main.ts` at the new folder.
 
 ## Project layout
 
 ```
 phonelens/
-  catalog/phones.json          phones + gate prompts (source of truth)
-  scripts/build-embeddings.mjs text tower → prototypes (.bin) + metadata/t-SNE layout (.json)
-  scripts/eval.mjs             offline accuracy check on still images
-  public/embeddings/           generated prototypes shipped with the app
-  src/lib/                     camera, detector, encoder worker, preprocessing, classifier, scanner loop
-  src/viz/                     camera overlay, pipeline strip, "inside the model" cards
+  catalog/phones.json        phones, maker prompts, gates (source of truth)
+  scripts/                   export_model.py · build_prototypes.py · benchmark.py (Python, offline)
+  public/models/             SigLIP2 ONNX parts + model.json; EfficientDet-Lite0
+  public/embeddings/         text prototypes (.bin) + metadata and t-SNE layout (.json)
+  public/coi.js              cross-origin isolation for hosts without custom headers
+  src/lib/                   camera, detector, ONNX worker, preprocessing, classifier, scanner loop
+  src/viz/                   camera overlay, pipeline strip, "inside the model" cards
 ```
 
 ## Credits & licences
 
-- [MobileCLIP](https://github.com/apple/ml-mobileclip) by Apple (ONNX export `Xenova/mobileclip_s0`). The weights
-  are under Apple's own model licence; check it before any commercial use.
-- [EfficientDet-Lite0](https://ai.google.dev/edge/mediapipe/solutions/vision/object_detector) via MediaPipe Tasks (Apache-2.0).
-- [Transformers.js](https://github.com/huggingface/transformers.js) / ONNX Runtime Web.
+- [SigLIP2](https://huggingface.co/google/siglip2-base-patch16-256), Google — Apache-2.0.
+- [EfficientDet-Lite0](https://ai.google.dev/edge/mediapipe/solutions/vision/object_detector) via MediaPipe Tasks — Apache-2.0.
+- [ONNX Runtime Web](https://onnxruntime.ai) — MIT. Plus Jakarta Sans & JetBrains Mono — SIL OFL.
+- Benchmark photos: [aiacademy-kg/lalafo-kg-phones](https://huggingface.co/datasets/aiacademy-kg/lalafo-kg-phones) (evaluation only, not included).
 - App code: MIT.

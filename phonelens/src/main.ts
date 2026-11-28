@@ -1,7 +1,15 @@
+import '@fontsource/plus-jakarta-sans/400.css';
+import '@fontsource/plus-jakarta-sans/500.css';
+import '@fontsource/plus-jakarta-sans/600.css';
+import '@fontsource/plus-jakarta-sans/700.css';
+import '@fontsource/plus-jakarta-sans/800.css';
+import '@fontsource/jetbrains-mono/400.css';
+import '@fontsource/jetbrains-mono/600.css';
 import './styles.css';
 import { Classifier, displayName } from './lib/classifier';
 import { Detector } from './lib/detector';
 import { Encoder } from './lib/encoder';
+import { loadModelConfig } from './lib/model';
 import { Preprocessor } from './lib/preprocess';
 import { Scanner, type ScoreEvent } from './lib/scanner';
 import { FrameSource } from './lib/source';
@@ -9,13 +17,16 @@ import type { ScanState } from './lib/types';
 import { Insight } from './viz/insight';
 import { Overlay } from './viz/overlay';
 
-const MODEL_ID = 'Xenova/mobileclip_s0';
-const EMBEDDINGS = `${import.meta.env.BASE_URL}embeddings/mobileclip_s0`;
+/** Exported by scripts/export_model.py + scripts/build_prototypes.py. */
+const MODEL_ID = 'siglip2-b16-256';
+const MODEL_BASE = `${import.meta.env.BASE_URL}models/${MODEL_ID}/`;
+const EMBEDDINGS = `${import.meta.env.BASE_URL}embeddings/${MODEL_ID}`;
 
 // Optional overrides for debugging: ?device=wasm|webgpu&detector=cpu|gpu
 const params = new URLSearchParams(location.search);
 const forceDevice = (['wasm', 'webgpu'] as const).find((d) => d === params.get('device')) ?? null;
 const forceDelegate = params.get('detector') === 'cpu' ? 'CPU' : params.get('detector') === 'gpu' ? 'GPU' : null;
+const forceThreads = Number(params.get('threads')) || null;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const card = $('camera-card');
@@ -25,7 +36,6 @@ const startError = $('start-error');
 const source = new FrameSource($('video') as HTMLVideoElement, $('still') as HTMLImageElement);
 const detector = new Detector();
 const encoder = new Encoder();
-const pre = new Preprocessor();
 
 const STATE_LABEL: Record<ScanState, string> = {
   idle: 'Waiting',
@@ -86,7 +96,10 @@ async function boot() {
   // Kick off both model downloads immediately, in parallel.
   setLoader('detector', null);
   setLoader('encoder', 0);
-  encoder.onProgress = (loaded, total) => total && setLoader('encoder', loaded / total, `${(loaded / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(1)} MB`);
+  encoder.onProgress = (loaded, total, stage) =>
+    stage === 'compiling'
+      ? setLoader('encoder', null, 'preparing…')
+      : setLoader('encoder', loaded / total, `${(loaded / 1e6).toFixed(0)} / ${(total / 1e6).toFixed(0)} MB`);
   const detectorReady = detector
     .init(forceDelegate)
     .then(() => {
@@ -101,23 +114,29 @@ async function boot() {
     });
 
   let classifier: Classifier;
+  let cfg: Awaited<ReturnType<typeof loadModelConfig>>;
   try {
-    classifier = await Classifier.load(EMBEDDINGS);
+    [classifier, cfg] = await Promise.all([Classifier.load(EMBEDDINGS), loadModelConfig(MODEL_BASE)]);
   } catch (e) {
-    showError(`Could not load the phone catalogue: ${(e as Error).message}`);
+    showError(`Could not load the model description: ${(e as Error).message}`);
     return;
   }
+  const label = cfg.label;
+  $('load-encoder').querySelector('span')!.textContent = `Vision transformer · ${label} (${(cfg.bytes / 1e6).toFixed(0)} MB, open weights)`;
+  setPill('encoder', 'loading', label);
 
+  const pre = new Preprocessor(cfg);
   const scanner = new Scanner(source, detector, encoder, classifier, pre);
-  const insight = new Insight(scanner, source, classifier);
+  const insight = new Insight(scanner, source, classifier, cfg);
   const overlay = new Overlay($('overlay') as HTMLCanvasElement, source, scanner);
 
   encoder
-    .init(MODEL_ID, forceDevice)
+    .init(MODEL_BASE, cfg, forceDevice, forceThreads)
     .then((info) => {
-      setLoader('encoder', 1, `ready · ${info.device === 'webgpu' ? 'WebGPU' : 'WASM'}`);
-      setPill('encoder', 'ready', `MobileCLIP-S0 · ${info.device === 'webgpu' ? 'WebGPU' : 'WASM'}`);
-      insight.setEncoderInfo(info.device, info.dtype);
+      const where = info.device === 'webgpu' ? 'WebGPU' : `WASM ×${info.threads}`;
+      setLoader('encoder', 1, `ready · ${where}`);
+      setPill('encoder', 'ready', `${label} · ${where}`);
+      insight.setEncoderInfo(info.device, info.threads);
     })
     .catch((e) => {
       console.error(e);
@@ -176,6 +195,7 @@ async function boot() {
 
   // ── controls ──────────────────────────────────────────────────────────────
   const begin = () => {
+    insight.clear();
     card.dataset.source = source.kind;
     source.video.classList.toggle('mirrored', source.mirrored);
     $('start').classList.add('hidden');

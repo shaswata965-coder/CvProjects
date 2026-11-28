@@ -775,9 +775,11 @@ svg {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-areas:
     'capture detect'
-    'tensor encode'
+    'tokens attention'
+    'heads depth'
     'match match'
-    'decide evidence';
+    'decide decide'
+    'embed evidence';
   gap: 12px;
 }
 .stage {
@@ -794,11 +796,20 @@ svg {
 .stage[data-area='detect'] {
   grid-area: detect;
 }
-.stage[data-area='tensor'] {
-  grid-area: tensor;
+.stage[data-area='tokens'] {
+  grid-area: tokens;
 }
-.stage[data-area='encode'] {
-  grid-area: encode;
+.stage[data-area='attention'] {
+  grid-area: attention;
+}
+.stage[data-area='heads'] {
+  grid-area: heads;
+}
+.stage[data-area='depth'] {
+  grid-area: depth;
+}
+.stage[data-area='embed'] {
+  grid-area: embed;
 }
 .stage[data-area='match'] {
   grid-area: match;
@@ -869,7 +880,104 @@ svg {
   height: 100%;
 }
 #cv-embed {
-  height: 132px;
+  height: 150px;
+}
+.tokens-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.patch-zoom {
+  display: grid;
+  gap: 6px;
+}
+#cv-patch {
+  width: 62%;
+}
+#cv-patchvec {
+  height: 30px;
+}
+#cv-attn {
+  aspect-ratio: 1.6;
+}
+#cv-attn-strip {
+  height: 40px;
+  margin-top: 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+#cv-heads {
+  aspect-ratio: 4 / 3;
+  max-width: 340px;
+}
+#cv-lens {
+  height: 120px;
+}
+#cv-norms {
+  height: 54px;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.legend .g {
+  color: var(--g-600);
+  font-weight: 700;
+}
+.legend .p {
+  color: var(--p-600);
+  font-weight: 700;
+}
+.decide-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.routes {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.routes > div {
+  display: grid;
+  grid-template-columns: 104px auto auto;
+  justify-content: start;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.routes span {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+.routes em {
+  font-style: normal;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--p-50);
+  border: 1px solid var(--p-100);
+  color: var(--p-700);
+  font-weight: 650;
+}
+.routes em small {
+  margin-left: 4px;
+  font-family: var(--mono);
+  opacity: 0.75;
+}
+.routes .combined em.lead,
+.routes em.lead {
+  background: var(--g-50);
+  border-color: var(--g-200);
+  color: var(--g-700);
+}
+.routes .combined span {
+  color: var(--g-700);
 }
 .match-grid {
   display: grid;
@@ -1280,6 +1388,22 @@ svg {
   }
 }
 
+@media (max-width: 1280px) and (min-width: 1021px) {
+  .decide-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .decide-grid,
+  .tokens-grid {
+    grid-template-columns: 1fr;
+  }
+  #cv-patch {
+    width: 40%;
+  }
+}
+
 @media (max-width: 1020px) {
   .layout {
     grid-template-columns: 1fr;
@@ -1346,7 +1470,7 @@ svg {
   }
   .stages {
     grid-template-columns: 1fr;
-    grid-template-areas: 'capture' 'detect' 'tensor' 'encode' 'match' 'decide' 'evidence';
+    grid-template-areas: 'capture' 'detect' 'tokens' 'attention' 'heads' 'depth' 'embed' 'match' 'decide' 'evidence';
   }
   .match-grid {
     grid-template-columns: 1fr;
@@ -1368,8 +1492,11 @@ svg {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas:
       'capture detect'
-      'tensor tensor'
-      'encode encode'
+      'tokens tokens'
+      'attention attention'
+      'heads heads'
+      'depth depth'
+      'embed embed'
       'match match'
       'decide decide'
       'evidence evidence';

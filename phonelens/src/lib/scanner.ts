@@ -1,6 +1,7 @@
 import { gateP, type Classifier } from './classifier';
 import { PHONE_LABELS, isPhoneLabel, type Detector } from './detector';
-import type { Encoder } from './encoder';
+import type { Encoder, Encoded } from './encoder';
+import type { Introspection } from './model';
 import { occlusionBatch, squareRegion, type Prepared, type Preprocessor, type Region } from './preprocess';
 import type { FrameSource } from './source';
 import type { Box, ClassInfo, Detection, ScanState, ScoreResult } from './types';
@@ -9,6 +10,7 @@ const DETECT_INTERVAL = 1000 / 20; // run the detector at ≤ 20 Hz
 const ENCODE_INTERVAL = 110; // and the image tower at ≤ ~9 Hz
 const LOST_MS = 700; // drop the track after this long without a phone
 const RESET_MS = 1600; // forget the running average after this long
+const FALLBACK_MS = 1200; // auto mode: look at the centre if no phone was detected for this long
 const DRIFT_RESET = 0.75; // cos(eₜ, eₜ₋₁) below this ⇒ a different view
 export const EVIDENCE_GRID = 4;
 
@@ -69,6 +71,8 @@ export interface ScoreEvent {
   id: Identification | null;
   /** Cosine between this embedding and the previous one — how steady the view is. */
   drift: number | null;
+  /** Internal activations of the transformer for this frame. */
+  intro: Introspection | null;
 }
 export interface EvidenceEvent {
   t: number;
@@ -85,6 +89,7 @@ export interface EvidenceEvent {
 
 interface EvidenceJob {
   gen: number;
+  grid: number;
   prepared: Prepared;
   classIdx: number;
   base: number;
@@ -127,6 +132,7 @@ export class Scanner {
 
   private lastDetectAt = 0;
   private lastSeenAt = -Infinity;
+  private lostAt = NaN;
   private lastEncodeAt = 0;
   private lastEvidenceAt = 0;
   private lastEncoded: { prepared: Prepared; raw: Float32Array; classIdx: number } | null = null;
@@ -185,15 +191,18 @@ export class Scanner {
     if (this.detector.ready && now - this.lastDetectAt >= Math.max(DETECT_INTERVAL, this.detectMs * 2.5)) this.detect(now);
 
     if (this.mode === 'auto' && this.tracked && now - this.lastSeenAt > LOST_MS) {
+      // Drop the track; the centre fallback + "phone in view?" gate decide the state from here.
       this.tracked = null;
       this.target = null;
-      this.setState('searching');
     }
-    if (this.mode === 'auto' && !this.tracked && now - this.lastSeenAt > RESET_MS && this.lastEncoded) this.newView();
+    if (this.mode === 'auto' && this.lostAt !== this.lastSeenAt && !this.tracked && now - this.lastSeenAt > RESET_MS && this.lastEncoded) {
+      this.lostAt = this.lastSeenAt; // once per lost track, not every frame of the fallback
+      this.newView();
+    }
 
     if (this.encoder.ready && !this.encoder.busy) {
       this.maybeStartEvidence(now);
-      const region = this.region();
+      const region = this.region(now);
       // Live passes and evidence passes take turns, so the live view keeps
       // updating even on devices where the occlusion map takes seconds.
       this.evidenceTurn = !this.evidenceTurn;
@@ -202,12 +211,23 @@ export class Scanner {
     }
   }
 
-  /** The square the image tower looks at: around the tracked phone, or the centre. */
-  region(): Region | null {
+  /**
+   * The square the image tower looks at: around the tracked phone, or the
+   * centre. In auto mode the centre is also the fallback when the detector
+   * hasn't found a phone for a while (it misses some angles and close-ups);
+   * the zero-shot "phone in view?" gate then decides whether there is one.
+   */
+  region(now = performance.now()): Region | null {
     const { width: W, height: H } = this.source;
     if (!W || !H) return null;
-    if (this.mode === 'center') return squareRegion(null, W, H);
-    return this.tracked ? squareRegion(this.tracked, W, H) : null;
+    if (this.tracked) return squareRegion(this.tracked, W, H);
+    if (this.mode === 'center' || (this.detector.ready && now - this.lastSeenAt > FALLBACK_MS)) return squareRegion(null, W, H);
+    return null;
+  }
+
+  /** True while auto mode is looking at the centre because the detector found nothing. */
+  get usingFallback() {
+    return this.mode === 'auto' && !this.tracked;
   }
 
   private detect(now: number) {
@@ -252,9 +272,9 @@ export class Scanner {
     const prepared = this.pre.run(this.source.element, region);
     this.events.emit('crop', { t: now, prepared });
     this.events.emit('encodeStart', { t: now, kind: 'live', batch: 1 });
-    let out: { embeds: Float32Array; ms: number };
+    let out: Encoded;
     try {
-      out = await this.encoder.encode(prepared.pixels.slice(), 1);
+      out = await this.encoder.encode(prepared.pixels.slice(), 1, true);
     } catch (e) {
       console.warn('encode failed', e);
       return;
@@ -263,7 +283,7 @@ export class Scanner {
     this.encodeRate.tick();
     this.encodeMs = this.encodeMs ? this.encodeMs * 0.8 + out.ms * 0.2 : out.ms;
     const n = Math.hypot(...out.embeds) || 1;
-    const drift = this.prevEmbedding ? out.embeds.reduce((s, v, i) => s + (v / n) * this.prevEmbedding![i], 0) : null;
+    const drift = this.prevEmbedding ? this.prevEmbedding.reduce((s, v, i) => s + v * (out.embeds[i] / n), 0) : null;
     if (drift !== null && drift < DRIFT_RESET) this.newView();
     const result = this.classifier.score(out.embeds);
     this.prevEmbedding = result.embedding;
@@ -274,7 +294,7 @@ export class Scanner {
       if (this.recent.length > 12) this.recent.shift();
     }
     if (id) this.lastEncoded = { prepared, raw: out.embeds, classIdx: id.index };
-    const ev: ScoreEvent = { t: performance.now(), ms: out.ms, result, state, id, drift };
+    const ev: ScoreEvent = { t: performance.now(), ms: out.ms, result, state, id, drift, intro: out.intro };
     this.lastScore = ev;
     this.setState(state);
     this.events.emit('score', ev);
@@ -282,7 +302,9 @@ export class Scanner {
 
   private decide(r: ScoreResult): { state: ScanState; id: Identification | null } {
     const cls = this.classifier.classes;
-    const top = r.order[0];
+    // Maker first (both routes combined), then the most likely phone of that maker.
+    const maker = r.brands[0];
+    const top = r.order.find((i) => cls[i].brand === maker.key) ?? r.order[0];
     this.topHistory.push(top);
     if (this.topHistory.length > 5) this.topHistory.shift();
 
@@ -292,11 +314,14 @@ export class Scanner {
       cls: c,
       index: top,
       pModel: r.smooth[top],
-      brand: c.brand,
-      pBrand: r.brands.find((b) => b.key === c.brand)?.p ?? 0,
+      brand: maker.key,
+      pBrand: maker.p,
       year,
       pYear: r.years.find((y) => y.key === year)?.p ?? 0,
-      alternatives: r.order.slice(1, 4).map((i) => ({ cls: cls[i], p: r.smooth[i] })),
+      alternatives: r.order
+        .filter((i) => i !== top)
+        .slice(0, 3)
+        .map((i) => ({ cls: cls[i], p: r.smooth[i] })),
     };
 
     // In auto mode the detector vouches for presence; in centre mode the
@@ -311,13 +336,16 @@ export class Scanner {
   private maybeStartEvidence(now: number) {
     const src = this.lastEncoded;
     if (this.job || !src || (this.state !== 'identified' && this.state !== 'analysing')) return;
-    if (now - this.lastEvidenceAt < 2500) return;
-    const cells = EVIDENCE_GRID * EVIDENCE_GRID;
+    // Slow devices (WASM without threads) get a coarser map, less often.
+    if (now - this.lastEvidenceAt < Math.max(2500, this.encodeMs * 12)) return;
+    const grid = this.encodeMs > 250 ? 3 : EVIDENCE_GRID;
+    const cells = grid * grid;
     this.job = {
       gen: this.generation,
+      grid,
       prepared: src.prepared,
       classIdx: src.classIdx,
-      base: this.classifier.logProbs(src.raw)[src.classIdx],
+      base: this.classifier.logProb(src.raw, src.classIdx),
       deltas: new Float32Array(cells).fill(NaN),
       next: 0,
       ms: 0,
@@ -336,9 +364,9 @@ export class Scanner {
     const ids = Array.from({ length: k }, (_, i) => job.next + i);
     job.next += k;
     this.events.emit('encodeStart', { t: now, kind: 'evidence', batch: k });
-    let out: { embeds: Float32Array; ms: number };
+    let out: Encoded;
     try {
-      out = await this.encoder.encode(occlusionBatch(job.prepared.pixels, EVIDENCE_GRID, ids), k);
+      out = await this.encoder.encode(occlusionBatch(job.prepared.pixels, this.pre.size, this.pre.grey, job.grid, ids), k);
     } catch (e) {
       console.warn('evidence failed', e);
       this.job = null;
@@ -347,7 +375,7 @@ export class Scanner {
     if (job !== this.job || job.gen !== this.generation) return;
     const D = this.classifier.dims;
     ids.forEach((cell, n) => {
-      job.deltas[cell] = job.base - this.classifier.logProbs(out.embeds.subarray(n * D, (n + 1) * D))[job.classIdx];
+      job.deltas[cell] = job.base - this.classifier.logProb(out.embeds.subarray(n * D, (n + 1) * D), job.classIdx);
     });
     job.ms += out.ms;
     const done = job.next;
@@ -358,7 +386,7 @@ export class Scanner {
     this.events.emit('evidence', {
       t: performance.now(),
       ms: job.ms,
-      grid: EVIDENCE_GRID,
+      grid: job.grid,
       deltas: job.deltas,
       image: job.prepared.image,
       classIdx: job.classIdx,

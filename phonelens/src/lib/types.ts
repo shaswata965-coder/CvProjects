@@ -39,11 +39,14 @@ export interface EmbeddingMeta {
   model: string;
   dims: number;
   logitScale: number;
+  logitBias: number;
   generated: string;
   templates: string[];
   rows: number;
   classes: ClassInfo[];
   gates: GateInfo[];
+  /** Direct maker head: one prototype per brand ("a phone with OPPO printed on the back", …). */
+  brands: { name: string; row: number }[];
 }
 
 export interface Marginal {
@@ -63,13 +66,18 @@ export interface ScoreResult {
   /** Extra logits contributed by taught examples (zeros when none). */
   memory: Float32Array;
   logits: Float32Array;
-  /** Softmax of this frame alone. */
+  /** Softmax of this frame alone (text prototypes + taught examples). */
   probs: Float32Array;
-  /** Exponentially smoothed probabilities across frames. */
+  /** Final phone probabilities: running average, re-weighted by the combined maker estimate. */
   smooth: Float32Array;
-  /** Class indices sorted by smoothed probability. */
+  /** Class indices sorted by `smooth`. */
   order: number[];
+  /** Maker, combined from both routes. */
   brands: Marginal[];
+  /** Maker route 1: summing the (averaged) phone probabilities per brand. */
+  brandsViaModels: Marginal[];
+  /** Maker route 2: the direct brand prompts. */
+  brandsViaHead: Marginal[];
   years: Marginal[];
   /** Smoothed zero-shot checks: presence (phone / none) and side (back / screen). */
   gates: GateResult[];

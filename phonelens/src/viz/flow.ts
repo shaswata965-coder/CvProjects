@@ -1,6 +1,6 @@
 import { C, approach, mix, surface, text } from './canvas';
 
-export const NODES = ['Camera', 'Detect', 'Crop', 'Encode', 'Match', 'Decide', 'Evidence'] as const;
+export const NODES = ['Camera', 'Detect', 'Tokens', 'Layers', 'Read-out', 'Match', 'Decide', 'Evidence'] as const;
 export type NodeName = (typeof NODES)[number];
 
 interface Packet {

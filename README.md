@@ -2,4 +2,13 @@
 
 | Project | What it is |
 |---------|------------|
-| [**PhoneLens**](phonelens/) | Live, on-device phone recognition (maker, model, year) from a camera feed, with a real-time view of the vision model's internals. MobileCLIP-S0 + EfficientDet-Lite0 in the browser. |
+| [**PhoneLens**](phonelens/) | Live, on-device phone recognition (maker, model, year) from a camera feed, with a real-time view of the vision transformer's internals: attention per layer, read-out heads, a logit lens and an occlusion test. Open-weights SigLIP2 B/16 + EfficientDet-Lite0, running in the browser. |
+
+## Hosting
+
+PhoneLens is a static site; phones only allow the camera on HTTPS pages, which both of these provide.
+
+- **Vercel** — import this repository; `vercel.json` at the root builds `phonelens/` and sets the
+  cross-origin-isolation headers (multi-threaded WebAssembly). No settings needed.
+- **GitHub Pages** — *Settings → Pages → Source: GitHub Actions*. The workflow in
+  `.github/workflows/phonelens-pages.yml` builds and deploys on every push to `main`.

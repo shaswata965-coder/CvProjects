@@ -3,9 +3,11 @@ import wasmLoaderPath from '@mediapipe/tasks-vision/vision_wasm_internal.js?url'
 import wasmBinaryPath from '@mediapipe/tasks-vision/vision_wasm_internal.wasm?url';
 import type { Detection } from './types';
 
-/** EfficientDet-Lite0 trained on COCO (80 classes, one of which is "cell phone"). */
-export const DETECTOR_MODEL =
-  'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
+/**
+ * EfficientDet-Lite0 trained on COCO (80 classes, one of which is "cell phone"),
+ * self-hosted copy of Google's MediaPipe model (Apache-2.0).
+ */
+export const DETECTOR_MODEL = `${import.meta.env.BASE_URL}models/detector/efficientdet_lite0.tflite`;
 
 /**
  * COCO labels we accept as "a phone", with a weight. Phones held up to a
