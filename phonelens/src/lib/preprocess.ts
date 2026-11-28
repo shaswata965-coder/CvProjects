@@ -25,7 +25,7 @@ export interface Prepared {
 
 /**
  * Square crop around the phone (with some context), clamped to the frame.
- * A square avoids the centre-crop MobileCLIP's processor would otherwise do,
+ * A square avoids the centre-crop an image processor would otherwise do,
  * which on a tall phone would cut off the camera module.
  */
 export function squareRegion(target: Box | null, W: number, H: number, margin = 1.2): Region {
