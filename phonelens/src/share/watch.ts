@@ -101,7 +101,12 @@ export async function bootWatch(code: string | null, modelBase: string, embeddin
     result.setIdleMessage(viewer.state === 'ended' ? 'Sharing ended.' : viewer.state === 'connecting' ? 'Connecting to the phone…' : 'Waiting for the phone’s camera…');
 
     priv.dataset.status = viewer.state === 'ended' ? 'error' : viewer.state === 'connecting' ? 'loading' : 'ready';
-    priv.querySelector('span')!.textContent = viewer.state === 'ended' ? `Ended · ${c}` : `Watching ${c}`;
+    priv.querySelector('span')!.textContent =
+      viewer.state === 'ended' ? `Ended · ${c}` : viewer.state === 'connecting' ? `Watching ${c}` : `Watching ${c}${viewer.route === 'relayed' ? ' · via relay' : viewer.route === 'direct' ? ' · direct' : ''}`;
+    priv.title =
+      viewer.route === 'relayed'
+        ? 'The networks block a direct connection, so a relay server forwards the encrypted stream.'
+        : 'This screen shows what the phone is scanning. The phone runs the models.';
     if (!st) return;
     setPill('pill-detector', st.detector.status, st.detector.status === 'ready' ? `Phone’s detector · ${st.detector.delegate ?? ''}` : st.detector.status === 'error' ? 'Phone’s detector failed' : 'Phone’s detector · loading');
     const where = st.encoder.device === 'webgpu' ? 'WebGPU' : st.encoder.device === 'wasm' ? `WASM ×${st.encoder.threads}` : '';

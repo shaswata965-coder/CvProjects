@@ -123,7 +123,14 @@ export class ShareDialog {
         name.className = 'name';
         name.textContent = v.name;
         const meta = document.createElement('small');
-        meta.textContent = !v.open ? 'connecting…' : v.video ? `watching · ${ago(v.since)}` : `connected, starting video · ${ago(v.since)}`;
+        const via = v.route === 'relayed' ? ' · via relay' : v.route === 'direct' ? ' · direct' : '';
+        meta.textContent = !v.open ? 'connecting…' : v.video ? `watching${via} · ${ago(v.since)}` : `connected${via}, starting video · ${ago(v.since)}`;
+        meta.title =
+          v.route === 'relayed'
+            ? 'The networks block a direct connection, so a relay server forwards the (encrypted) stream.'
+            : v.route === 'direct'
+              ? 'Straight between the devices: on the same network, or across the internet.'
+              : '';
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'linkish';

@@ -77,6 +77,7 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET' || url.origin !== self.location.origin || req.headers.has('range')) return;
   if (req.cache === 'only-if-cached' && req.mode !== 'same-origin') return;
   if (isModelPart(url.pathname)) return; // the app's model loader handles these
+  if (url.pathname.includes('/api/')) return; // live answers (relay credentials): never stored
   e.respondWith(IMMUTABLE.some((r) => r.test(url.pathname)) ? cacheFirst(e, url) : networkFirst(e));
 });
 

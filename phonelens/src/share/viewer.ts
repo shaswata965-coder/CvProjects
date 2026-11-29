@@ -5,10 +5,11 @@ import { Emitter, type ScanEvents, type ScanView, type ScoreEvent } from '../lib
 import type { Facing, SourceKind, SourceView } from '../lib/source';
 import type { TrainerView } from '../lib/trainer';
 import type { Box, ClassInfo, Detection, ScanState } from '../lib/types';
+import { routeOf, type Route } from './ice';
 import { createPeer, describePeerError } from './peer';
 import { PROTOCOL, Reassembler, chunk, decodeJpeg, formatCode, pack, peerIdFor, unpack, type ControlAction, type HostMsg, type HostStatus, type TrainedState } from './protocol';
 
-const OPEN_TIMEOUT = 15_000;
+const OPEN_TIMEOUT = 30_000; // relayed connections (different networks) can take a while
 const LOST_MS = 8_000; // the phone's connection down this long: reconnect rather than wait ~30 s for WebRTC to give up
 
 /** The phone's scanner, as seen from a watching screen: fed by the phone's messages. */
@@ -139,6 +140,8 @@ export class ShareViewer {
   /** Set when something is wrong (version mismatch, failed connection…). */
   problem: string | null = null;
   status: HostStatus | null = null;
+  /** Straight between the devices, or through the relay. */
+  route: Route | null = null;
   readonly scanner = new RemoteScanner();
   readonly source: RemoteSource;
   readonly trainer = new RemoteTrainer();
@@ -171,7 +174,7 @@ export class ShareViewer {
     let peer: Peer;
     try {
       const rnd = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
-      peer = await createPeer(`phonelens-v1-w-${rnd}`);
+      ({ peer } = await createPeer(`phonelens-v1-w-${rnd}`));
     } catch (e) {
       this.set('connecting', 'Could not start.', `Watching could not start: ${(e as Error).message}`);
       return;
@@ -246,7 +249,11 @@ export class ShareViewer {
       if (this.conn !== conn || conn.open) return;
       conn.close();
       this.conn = null;
-      this.set('connecting', 'Still trying to reach the phone…', 'The devices could not connect directly. If this persists, put both on the same Wi-Fi.');
+      this.set(
+        'connecting',
+        'Still trying to reach the phone…',
+        'No route between these two networks yet: a direct connection is blocked and the relay server did not answer. Retrying…',
+      );
       this.retry(2000);
     }, OPEN_TIMEOUT);
     let lostAt = 0;
@@ -257,6 +264,12 @@ export class ShareViewer {
         lostAt ||= performance.now();
         if (performance.now() - lostAt > LOST_MS) lost();
       } else lostAt = 0;
+      void routeOf(conn.peerConnection).then((r) => {
+        if (r && r !== this.route && this.conn === conn) {
+          this.route = r;
+          this.onChange();
+        }
+      });
     }, 1000);
     conn.on('open', () => {
       clearTimeout(timer);

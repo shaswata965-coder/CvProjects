@@ -3,6 +3,7 @@ import type { Introspection } from '../lib/model';
 import type { CropEvent, DetectEvent, EvidenceEvent, Scanner, ScoreEvent } from '../lib/scanner';
 import type { FrameSource } from '../lib/source';
 import type { Trainer } from '../lib/trainer';
+import { routeOf, type RelayKind, type Route } from './ice';
 import { createPeer, describePeerError } from './peer';
 import {
   CONTROL_ACTIONS,
@@ -30,9 +31,10 @@ const STATUS_MS = 300; // how often the phone's status is compared and, if chang
 const HIGH_WATER = 1_000_000; // bytes queued for a viewer before its live frames are skipped
 const MAX_BITRATE = 2_500_000; // per viewer, video
 const FEED_FPS = 15; // photo / video-file sources are streamed through a canvas at this rate
-const OPEN_TIMEOUT = 20_000; // a screen that hasn't connected by then is dropped
+const OPEN_TIMEOUT = 45_000; // a screen that hasn't connected by then is dropped (relayed connections take longer)
 const CALL_RETRY = 3_000;
 const LOST_MS = 8_000; // a screen whose connection has been down this long is dropped (frees its place)
+const ROUTE_MS = 5_000; // how often each screen's route (direct / relayed) is checked
 
 export type HostStatusInput = Omit<HostStatus, 'protocol' | 'viewers'>;
 export type ShareState = 'off' | 'connecting' | 'ready';
@@ -46,11 +48,15 @@ export interface ViewerInfo {
   readonly open: boolean;
   /** The video is flowing too. */
   readonly video: boolean;
+  /** Straight between the devices, or through the relay (different networks that block a direct path). */
+  readonly route: Route | null;
 }
 
 interface Viewer extends ViewerInfo {
   open: boolean;
   video: boolean;
+  route: Route | null;
+  routeAt: number;
   conn: DataConnection;
   call: MediaConnection | null;
   callTrack: MediaStreamTrack | null;
@@ -76,6 +82,8 @@ const videoSender = (pc: RTCPeerConnection | undefined) =>
 export class ShareHost {
   state: ShareState = 'off';
   code: string | null = null;
+  /** Which relay connects screens on networks that block a direct path. */
+  relay: RelayKind | null = null;
   /** Problem with the pairing server (sharing with screens already connected continues). */
   error: string | null = null;
   onChange: () => void = () => {};
@@ -169,7 +177,7 @@ export class ShareHost {
     const code = this.code!;
     let peer: Peer;
     try {
-      peer = await createPeer(peerIdFor(code));
+      ({ peer, relay: this.relay } = await createPeer(peerIdFor(code)));
     } catch (e) {
       this.error = `Sharing could not start: ${(e as Error).message}`;
       this.onChange();
@@ -319,6 +327,8 @@ export class ShareHost {
       rx: new Reassembler(64 * 1024),
       timer: window.setTimeout(() => !v.open && this.drop(v), OPEN_TIMEOUT),
       lostAt: 0,
+      route: null,
+      routeAt: 0,
     };
     this.viewers.set(conn.peer, v);
     conn.on('open', () => {
@@ -606,6 +616,15 @@ export class ShareHost {
           continue;
         }
       } else v.lostAt = 0;
+      if (v.open && now - v.routeAt > ROUTE_MS) {
+        v.routeAt = now;
+        void routeOf(v.conn.peerConnection).then((r) => {
+          if (r && r !== v.route) {
+            v.route = r;
+            this.onChange();
+          }
+        });
+      }
       this.syncVideo(v, track, now);
     }
     if (now - this.lastStatusAt >= STATUS_MS) {

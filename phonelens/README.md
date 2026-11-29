@@ -101,6 +101,7 @@ want).
 **Share live** (top right) shows what the phone is scanning on another screen, such as a laptop, TV or tablet,
 as it happens: the camera with its tracking box and label, the maker / model / year card, and the whole
 *Inside the model* panel, rendered from the phone's real values. A big screen is where that panel has room.
+The two devices **don't need to be on the same network**: the other screen can be anywhere with internet.
 
 1. On the phone: **Share live → Start sharing**. It shows a QR code, a link and a 6-character code (`K7M-4QX`).
 2. On the other screen: scan the QR code or open the link, or open PhoneLens there and choose **Watch it on this
@@ -119,6 +120,28 @@ phone ──camera track (WebRTC video, ≤ 2.5 Mbit/s per screen)────�
          pairing only: the free PeerJS server (0.peerjs.com) passes the connection handshake
 ```
 
+**Different networks.** WebRTC first tries a direct path: on the same network, or across the internet once
+STUN (Google, Cloudflare) has told each device its public address. Mobile data (carrier-grade NAT) and strict
+firewalls often block that; then a **TURN relay** forwards the stream, still end-to-end encrypted (the relay only
+sees encrypted packets). The phone's list of screens and the watching screen's badge say which route is in use:
+*direct* or *via relay*. Relayed connections are tried over UDP 80, TCP 443 and TLS 443, so they also get
+through firewalls that only allow web traffic.
+
+PeerJS's own relays (`*.turn.peerjs.com`) no longer exist, so the app brings its own. In order of preference:
+
+| Relay | Setup | Notes |
+|---|---|---|
+| **Cloudflare TURN** via this site's `api/turn` | In Cloudflare: *Realtime → TURN*, create a key. In the Vercel project: set `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_KEY_API_TOKEN`. | Recommended for dependable cross-network sharing. `api/turn.js` (Vercel function) mints 24-hour credentials; the token stays on the server. |
+| Any credentials URL | Build with `VITE_TURN_CREDENTIALS_URL`, e.g. Metered's `https://<app>.metered.live/api/v1/turn/credentials?apiKey=…` | Must return `RTCIceServer[]` or `{ iceServers }`. |
+| Your own coturn with a shared secret | Build with `VITE_TURN_URLS=turn:turn.example.com:3478,turns:…:443?transport=tcp` and `VITE_TURN_SECRET=…` | coturn's `use-auth-secret`. The secret ends up in the page, so anyone can use the relay. |
+| **Default:** Metered's free public [Open Relay](https://www.metered.ca/tools/openrelay/) | Nothing | Static-auth host `staticauth.openrelay.metered.ca` with its published secret. Shared by everyone, 20 GB a month, no guarantees. |
+| A fixed list | Build with `VITE_ICE_SERVERS='[{"urls":"turn:…","username":"u","credential":"p"}]'` | Replaces everything above, STUN included. |
+
+**Test the cross-network path from one network:** add `?relay=1` to the phone's or the screen's address. That
+device then connects only through the relay, the way two devices behind blocking networks do. The *via relay*
+badge confirms it. (Verified with a local coturn relay with both devices relay-only: video, the full panel and the
+controls, and automatic reconnection after the relay went down and came back.)
+
 - Each analysed frame is ≈ 65 KB: the score with the transformer's internals (attention per layer and head,
   rollout, logit-lens states and token norms, sent as float16 to halve them) plus the crop as JPEG. That is up to
   ≈ 0.6 MB/s on a fast phone (≈ 9 frames/s), much less on slower ones. A screen that falls behind skips frames
@@ -133,13 +156,12 @@ phone ──camera track (WebRTC video, ≤ 2.5 Mbit/s per screen)────�
 
 **Privacy.** Nothing is sent until you press *Start sharing*. While sharing, the *On-device* badge is replaced by
 the sharing button, and the camera's tools show a counter of the screens watching. Anyone with the code or link
-can watch until you stop. Pairing goes through the free [PeerJS](https://peerjs.com) cloud server; it sees the
-connection handshake and the code, not the video or the results. On networks that block direct connections,
-PeerJS's TURN relay forwards the stream, still encrypted.
+can watch until you stop, from any network. Pairing goes through the free [PeerJS](https://peerjs.com) cloud
+server; it sees the connection handshake and the code, not the video or the results. A relay, when one is needed,
+forwards only encrypted packets.
 
-**Your own pairing / relay servers** (optional, at build time): `VITE_PEER_SERVER=https://peer.example.com:443/myapp`
-points pairing at your own [PeerServer](https://github.com/peers/peerjs-server), and
-`VITE_ICE_SERVERS='[{"urls":"turn:turn.example.com:3478","username":"u","credential":"p"}]'` sets STUN/TURN servers.
+**Your own pairing server** (optional, at build time): `VITE_PEER_SERVER=https://peer.example.com:443/myapp`
+points pairing at your own [PeerServer](https://github.com/peers/peerjs-server).
 
 ## How it works (and what the panel shows)
 
@@ -228,7 +250,8 @@ phonelens/
   src/lib/                   camera, detector, ONNX worker, preprocessing, classifier, trainer, scanner loop
   src/viz/                   camera overlay, pipeline strip, "inside the model" cards, training studio
   src/ui/                    result card (shared by the phone and the watching screen)
-  src/share/                 live share: wire protocol, phone side (host), screen side (viewer), dialogs, QR code
+  src/share/                 live share: wire protocol, phone side (host), screen side (viewer), relays (ice.ts), dialogs, QR code
+  api/turn.js                Vercel function: short-lived Cloudflare TURN credentials for the live share (optional)
 ```
 
 ## Credits & licences
