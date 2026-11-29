@@ -9,8 +9,9 @@
 PhoneLens is a static site; phones only allow the camera on HTTPS pages, which both of these provide.
 
 - **Vercel** — import this repository; `vercel.json` at the root builds `phonelens/` and sets the
-  cross-origin-isolation headers (multi-threaded WebAssembly). No settings needed. Optional: set
-  `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_KEY_API_TOKEN` for a dependable relay when sharing across networks
-  (see [PhoneLens → Share live](phonelens/README.md#share-live-to-another-screen)).
+  cross-origin-isolation headers (multi-threaded WebAssembly). No settings needed. For sharing between networks
+  that block a direct connection (often mobile data), set a relay: `CLOUDFLARE_TURN_KEY_ID` and
+  `CLOUDFLARE_TURN_KEY_API_TOKEN` (or a Metered / TURN server alternative, see
+  [PhoneLens → Share live](phonelens/README.md#share-live-to-another-screen)).
 - **GitHub Pages** — *Settings → Pages → Source: GitHub Actions*. The workflow in
   `.github/workflows/phonelens-pages.yml` builds and deploys on every push to `main`.

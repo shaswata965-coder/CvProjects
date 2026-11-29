@@ -3,7 +3,7 @@ import type { Introspection } from '../lib/model';
 import type { CropEvent, DetectEvent, EvidenceEvent, Scanner, ScoreEvent } from '../lib/scanner';
 import type { FrameSource } from '../lib/source';
 import type { Trainer } from '../lib/trainer';
-import { routeOf, type RelayKind, type Route } from './ice';
+import { relayWorks, routeOf, type Route } from './ice';
 import { createPeer, describePeerError } from './peer';
 import {
   CONTROL_ACTIONS,
@@ -82,8 +82,10 @@ const videoSender = (pc: RTCPeerConnection | undefined) =>
 export class ShareHost {
   state: ShareState = 'off';
   code: string | null = null;
-  /** Which relay connects screens on networks that block a direct path. */
-  relay: RelayKind | null = null;
+  /** Who provides the relay for screens on networks that block a direct path (null: none set up). */
+  relay: string | null = null;
+  /** Whether this phone can actually get an address on that relay. */
+  relayCheck: 'none' | 'checking' | 'ok' | 'unreachable' = 'none';
   /** Problem with the pairing server (sharing with screens already connected continues). */
   error: string | null = null;
   onChange: () => void = () => {};
@@ -177,7 +179,16 @@ export class ShareHost {
     const code = this.code!;
     let peer: Peer;
     try {
-      ({ peer, relay: this.relay } = await createPeer(peerIdFor(code)));
+      let ice;
+      ({ peer, ice } = await createPeer(peerIdFor(code)));
+      this.relay = ice.relay;
+      this.relayCheck = ice.relay ? 'checking' : 'none';
+      if (ice.relay)
+        void relayWorks(ice.config).then((ok) => {
+          if (this.peer !== peer && this.peer !== null) return;
+          this.relayCheck = ok ? 'ok' : 'unreachable';
+          this.onChange();
+        });
     } catch (e) {
       this.error = `Sharing could not start: ${(e as Error).message}`;
       this.onChange();

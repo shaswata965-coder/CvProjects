@@ -107,7 +107,11 @@ export async function bootWatch(code: string | null, modelBase: string, embeddin
       viewer.route === 'relayed'
         ? 'The networks block a direct connection, so a relay server forwards the encrypted stream.'
         : 'This screen shows what the phone is scanning. The phone runs the models.';
-    if (!st) return;
+    if (!st) {
+      $('live-dot').textContent = 'offline';
+      $('live-dot').classList.add('off');
+      return;
+    }
     setPill('pill-detector', st.detector.status, st.detector.status === 'ready' ? `Phone’s detector · ${st.detector.delegate ?? ''}` : st.detector.status === 'error' ? 'Phone’s detector failed' : 'Phone’s detector · loading');
     const where = st.encoder.device === 'webgpu' ? 'WebGPU' : st.encoder.device === 'wasm' ? `WASM ×${st.encoder.threads}` : '';
     setPill('pill-encoder', st.encoder.status, st.encoder.status === 'ready' ? `${st.encoder.label} · ${where}, on the phone` : st.encoder.status === 'error' ? 'Phone’s model failed' : `${st.encoder.label} · loading on the phone`);

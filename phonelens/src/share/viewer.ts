@@ -5,7 +5,7 @@ import { Emitter, type ScanEvents, type ScanView, type ScoreEvent } from '../lib
 import type { Facing, SourceKind, SourceView } from '../lib/source';
 import type { TrainerView } from '../lib/trainer';
 import type { Box, ClassInfo, Detection, ScanState } from '../lib/types';
-import { routeOf, type Route } from './ice';
+import { relayWorks, routeOf, type Route } from './ice';
 import { createPeer, describePeerError } from './peer';
 import { PROTOCOL, Reassembler, chunk, decodeJpeg, formatCode, pack, peerIdFor, unpack, type ControlAction, type HostMsg, type HostStatus, type TrainedState } from './protocol';
 
@@ -142,6 +142,9 @@ export class ShareViewer {
   status: HostStatus | null = null;
   /** Straight between the devices, or through the relay. */
   route: Route | null = null;
+  /** Who provides the relay (null: none set up), and whether this screen can reach it. */
+  relay: string | null = null;
+  relayCheck: 'none' | 'checking' | 'ok' | 'unreachable' = 'none';
   readonly scanner = new RemoteScanner();
   readonly source: RemoteSource;
   readonly trainer = new RemoteTrainer();
@@ -174,12 +177,23 @@ export class ShareViewer {
     let peer: Peer;
     try {
       const rnd = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
-      ({ peer } = await createPeer(`phonelens-v1-w-${rnd}`));
+      let ice;
+      ({ peer, ice } = await createPeer(`phonelens-v1-w-${rnd}`));
+      if (!this.relay) {
+        this.relay = ice.relay;
+        this.relayCheck = ice.relay ? 'checking' : 'none';
+        if (ice.relay)
+          void relayWorks(ice.config).then((ok) => {
+            this.relayCheck = ok ? 'ok' : 'unreachable';
+            this.onChange();
+          });
+      }
     } catch (e) {
       this.set('connecting', 'Could not start.', `Watching could not start: ${(e as Error).message}`);
       return;
     }
     this.peer = peer;
+    this.set('connecting', 'Reaching the pairing server…', undefined);
     peer.on('open', () => {
       this.attempts = 0;
       if (!this.conn) this.connect();
@@ -245,21 +259,35 @@ export class ShareViewer {
     if (!conn) return this.retry(3000);
     this.conn = conn;
     this.rx = new Reassembler();
-    const timer = window.setTimeout(() => {
-      if (this.conn !== conn || conn.open) return;
-      conn.close();
+    const started = performance.now();
+    let found = false; // the phone answered: the devices are now looking for a route
+    this.set('connecting', 'Looking for the phone…', undefined);
+    const failed = () => {
+      // never got through: say why, rather than "lost"
+      clearTimeout(timer);
+      clearInterval(watchdog);
+      if (this.conn !== conn) return;
       this.conn = null;
-      this.set(
-        'connecting',
-        'Still trying to reach the phone…',
-        'No route between these two networks yet: a direct connection is blocked and the relay server did not answer. Retrying…',
-      );
+      conn.close();
+      if (this.state === 'ended') return;
+      this.set('connecting', found ? 'Found the phone, but could not connect to it. Retrying…' : 'The phone did not answer. Retrying…', found ? this.noRoute() : null);
       this.retry(2000);
-    }, OPEN_TIMEOUT);
+    };
+    const timer = window.setTimeout(() => !conn.open && failed(), OPEN_TIMEOUT);
     let lostAt = 0;
     const watchdog = window.setInterval(() => {
       if (this.conn !== conn) return clearInterval(watchdog);
       const ice = conn.peerConnection?.iceConnectionState;
+      if (!conn.open) {
+        if (ice === 'failed') return failed();
+        // the phone's answer arrived: it was found, whatever happens to the route
+        if ((conn.peerConnection?.remoteDescription || ice === 'checking') && !found) {
+          found = true;
+          this.set('connecting', 'Found the phone. Connecting the two devices…', undefined);
+        } else if (found && performance.now() - started > 12_000 && this.message.startsWith('Found the phone.'))
+          this.set('connecting', 'Found the phone. Still connecting: a direct route seems blocked, trying the relay…', undefined);
+        return;
+      }
       if (ice === 'disconnected' || ice === 'failed') {
         lostAt ||= performance.now();
         if (performance.now() - lostAt > LOST_MS) lost();
@@ -278,6 +306,7 @@ export class ShareViewer {
     });
     conn.on('data', (d) => this.onData(d));
     const lost = () => {
+      if (!conn.open && this.conn === conn) return failed();
       clearTimeout(timer);
       clearInterval(watchdog);
       if (this.conn !== conn) return;
@@ -291,6 +320,14 @@ export class ShareViewer {
     };
     conn.on('close', lost);
     conn.on('error', lost);
+  }
+
+  /** Why two devices that found each other could not connect. */
+  private noRoute(): string {
+    if (!this.relay)
+      return 'These two networks block a direct connection, and no relay server is set up for this site, so they cannot connect. Use the same network, or set up a relay (README → “Different networks”).';
+    if (this.relayCheck === 'unreachable') return `A direct connection is blocked, and this screen cannot reach the relay server (${this.relay}). Check the relay's setup.`;
+    return `Neither a direct route nor the relay (${this.relay}) worked this time.`;
   }
 
   private onCall(call: MediaConnection) {

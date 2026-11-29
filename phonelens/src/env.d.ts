@@ -11,6 +11,6 @@ interface ImportMetaEnv {
   readonly VITE_TURN_CREDENTIALS_URL?: string;
   /** Optional own TURN server with a shared secret (coturn use-auth-secret): comma-separated turn:/turns: URLs… */
   readonly VITE_TURN_URLS?: string;
-  /** …and its secret. Default for both: Metered's free public Open Relay. */
+  /** …and its secret. Without a relay setting, only direct connections are possible (see src/share/ice.ts). */
   readonly VITE_TURN_SECRET?: string;
 }

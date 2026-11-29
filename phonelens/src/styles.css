@@ -2197,6 +2197,36 @@ em.todo {
   background: #ef7b96;
   box-shadow: 0 0 0 3px #fde5eb;
 }
+.sh-relay {
+  display: flex;
+  gap: 9px;
+  font-size: 12.5px !important;
+  line-height: 1.45;
+}
+.sh-relay:empty {
+  display: none;
+}
+.sh-relay::before {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--p-300);
+  animation: blink 1.1s ease-in-out infinite;
+}
+.sh-relay[data-tone='ok']::before {
+  background: var(--g-400);
+  animation: none;
+}
+.sh-relay[data-tone='warn'] {
+  color: #9a5b00 !important;
+}
+.sh-relay[data-tone='warn']::before {
+  background: #f2a93b;
+  animation: none;
+}
 .sh-viewers {
   display: grid;
   gap: 6px;

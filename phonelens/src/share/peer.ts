@@ -1,5 +1,5 @@
 import type { Peer, PeerOptions } from 'peerjs';
-import { iceSetup, type RelayKind } from './ice';
+import { iceSetup, type IceSetup } from './ice';
 
 /**
  * Pairing goes through a PeerJS signalling server: the free PeerJS cloud
@@ -25,14 +25,14 @@ export const pairingServer = () => (import.meta.env.VITE_PEER_SERVER ? new URL(i
 const REFRESH_MS = 6 * 3600 * 1000; // relay credentials last 24 h; new connections get fresh ones
 
 /** Loaded on demand: nothing network-related runs until the user shares or watches. */
-export async function createPeer(id: string): Promise<{ peer: Peer; relay: RelayKind }> {
+export async function createPeer(id: string): Promise<{ peer: Peer; ice: IceSetup }> {
   const [{ Peer }, ice] = await Promise.all([import('peerjs'), iceSetup()]);
   // PeerJS would fall back to its own relays, which no longer exist: always pass ours
   const peer = new Peer(id, { ...peerOptions(), config: ice.config });
   // PeerJS reads options.config for every new connection
   const timer = window.setInterval(() => void iceSetup().then((s) => (peer.options.config = s.config)), REFRESH_MS);
   peer.on('close', () => clearInterval(timer));
-  return { peer, relay: ice.relay };
+  return { peer, ice };
 }
 
 /** A short, human message for a PeerJS error. */

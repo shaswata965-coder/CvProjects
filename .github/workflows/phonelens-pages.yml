@@ -32,6 +32,10 @@ jobs:
           cache-dependency-path: phonelens/package-lock.json
       - run: npm ci
       - run: npm run build
+        env:
+          # optional relay for sharing across networks (GitHub Pages has no api/turn):
+          # a repository variable such as https://<app>.metered.live/api/v1/turn/credentials?apiKey=…
+          VITE_TURN_CREDENTIALS_URL: ${{ vars.TURN_CREDENTIALS_URL }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: phonelens/dist

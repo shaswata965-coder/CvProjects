@@ -121,26 +121,39 @@ phone ──camera track (WebRTC video, ≤ 2.5 Mbit/s per screen)────�
 ```
 
 **Different networks.** WebRTC first tries a direct path: on the same network, or across the internet once
-STUN (Google, Cloudflare) has told each device its public address. Mobile data (carrier-grade NAT) and strict
-firewalls often block that; then a **TURN relay** forwards the stream, still end-to-end encrypted (the relay only
-sees encrypted packets). The phone's list of screens and the watching screen's badge say which route is in use:
-*direct* or *via relay*. Relayed connections are tried over UDP 80, TCP 443 and TLS 443, so they also get
-through firewalls that only allow web traffic.
+STUN (Google, Cloudflare) has told each device its public address. That works between many networks, but mobile
+data (carrier-grade NAT) and strict firewalls often block it; then only a **TURN relay** can connect the devices,
+forwarding the stream still end-to-end encrypted (the relay sees only encrypted packets). One device reaching the
+relay is enough. The phone's list of screens and the watching screen's badge say which route is in use: *direct*
+or *via relay*.
 
-PeerJS's own relays (`*.turn.peerjs.com`) no longer exist, so the app brings its own. In order of preference:
+**A relay needs an account.** There is no dependable free relay without one: PeerJS's own (`*.turn.peerjs.com`)
+no longer exist, and Metered's public "Open Relay" no longer answers (checked: no TLS handshake on 443, no answer on
+80, while Cloudflare's relay answered through the same path). Without a relay, sharing works on the same network
+and across networks that allow a direct path, and the share dialog warns: *No relay server is set up for this
+site*. Set one up in the **Vercel project → Settings → Environment Variables**, then redeploy. `api/turn.js`
+hands short-lived credentials to the app; keys stay on the server:
 
-| Relay | Setup | Notes |
+| Relay | Environment variables | Free allowance |
 |---|---|---|
-| **Cloudflare TURN** via this site's `api/turn` | In Cloudflare: *Realtime → TURN*, create a key. In the Vercel project: set `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_KEY_API_TOKEN`. | Recommended for dependable cross-network sharing. `api/turn.js` (Vercel function) mints 24-hour credentials; the token stays on the server. |
-| Any credentials URL | Build with `VITE_TURN_CREDENTIALS_URL`, e.g. Metered's `https://<app>.metered.live/api/v1/turn/credentials?apiKey=…` | Must return `RTCIceServer[]` or `{ iceServers }`. |
-| Your own coturn with a shared secret | Build with `VITE_TURN_URLS=turn:turn.example.com:3478,turns:…:443?transport=tcp` and `VITE_TURN_SECRET=…` | coturn's `use-auth-secret`. The secret ends up in the page, so anyone can use the relay. |
-| **Default:** Metered's free public [Open Relay](https://www.metered.ca/tools/openrelay/) | Nothing | Static-auth host `staticauth.openrelay.metered.ca` with its published secret. Shared by everyone, 20 GB a month, no guarantees. |
-| A fixed list | Build with `VITE_ICE_SERVERS='[{"urls":"turn:…","username":"u","credential":"p"}]'` | Replaces everything above, STUN included. |
+| **Cloudflare TURN** (recommended): dashboard → *Realtime → TURN* → create a key | `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | 1,000 GB a month, then $0.05/GB |
+| Metered: free account → TURN credentials | `METERED_TURN_APP` (the `<app>` in `<app>.metered.live`), `METERED_TURN_API_KEY` | 20 GB a month |
+| Any TURN server with fixed credentials (your coturn, ExpressTURN, …) | `TURN_URLS` (comma-separated `turn:`/`turns:` URLs), `TURN_USERNAME`, `TURN_CREDENTIAL` | — |
 
-**Test the cross-network path from one network:** add `?relay=1` to the phone's or the screen's address. That
-device then connects only through the relay, the way two devices behind blocking networks do. The *via relay*
-badge confirms it. (Verified with a local coturn relay with both devices relay-only: video, the full panel and the
-controls, and automatic reconnection after the relay went down and came back.)
+Static hosting (GitHub Pages) has no `api/turn`; there, build with `VITE_TURN_CREDENTIALS_URL` (the Pages workflow
+takes it from the repository variable `TURN_CREDENTIALS_URL`; e.g. Metered's
+`https://<app>.metered.live/api/v1/turn/credentials?apiKey=…`, returning `RTCIceServer[]` or `{ iceServers }`),
+`VITE_TURN_URLS` + `VITE_TURN_SECRET` (your coturn with `use-auth-secret`; the secret ends up in the page), or a
+fixed `VITE_ICE_SERVERS='[…]'` list (replaces everything, STUN included).
+
+**Checking it.** When sharing starts, the phone tests whether it can get an address on the relay and the share
+dialog says *Relay ready (Cloudflare)*, *can't reach the relay server*, or *No relay server is set up*. A watching
+screen shows each step (*Reaching the pairing server*, *Looking for the phone*, *Found the phone. Connecting…*) and,
+if two devices find each other but can't connect, why: no relay set up, relay unreachable, or both routes failed.
+Add `?relay=1` to the phone's or the screen's address to force the relay route, the way two devices behind
+blocking networks connect, and test cross-network sharing from one network. (Tested with a local coturn behind the
+real `api/turn.js`: relay-only video, panel and controls; the no-relay and wrong-credentials cases report the
+right reason.)
 
 - Each analysed frame is ≈ 65 KB: the score with the transformer's internals (attention per layer and head,
   rollout, logit-lens states and token norms, sent as float16 to halve them) plus the crop as JPEG. That is up to
@@ -251,7 +264,7 @@ phonelens/
   src/viz/                   camera overlay, pipeline strip, "inside the model" cards, training studio
   src/ui/                    result card (shared by the phone and the watching screen)
   src/share/                 live share: wire protocol, phone side (host), screen side (viewer), relays (ice.ts), dialogs, QR code
-  api/turn.js                Vercel function: short-lived Cloudflare TURN credentials for the live share (optional)
+  api/turn.js                Vercel function: relay (TURN) credentials for the live share (Cloudflare, Metered or any TURN server)
 ```
 
 ## Credits & licences

@@ -110,6 +110,21 @@ export class ShareDialog {
           : ['wait', ''];
     status.dataset.tone = h.error && h.state !== 'ready' ? 'error' : tone;
     status.textContent = h.state === 'ready' && h.error ? `${text} ${h.error}` : text;
+
+    // can screens on other networks reach this phone when a direct path is blocked?
+    const relay = $('sh-relay');
+    const [rTone, rText] =
+      h.state === 'off'
+        ? ['wait', '']
+        : h.relayCheck === 'ok'
+          ? ['ok', `Relay ready (${h.relay}): screens on any network can connect.`]
+          : h.relayCheck === 'checking'
+            ? ['wait', `Checking the relay server (${h.relay})…`]
+            : h.relayCheck === 'unreachable'
+              ? ['warn', `This phone can’t reach the relay server (${h.relay}). Screens on networks that block a direct connection won’t connect.`]
+              : ['warn', 'No relay server is set up for this site. Screens on the same network connect; on networks that block a direct connection (often mobile data) they can’t. See README → “Different networks”.'];
+    relay.dataset.tone = rTone;
+    relay.textContent = rText;
     this.renderViewers();
   }
 
