@@ -1,11 +1,25 @@
 export type SourceKind = 'none' | 'camera' | 'image' | 'video';
 export type Facing = 'environment' | 'user';
 
+/** What the views read from a frame source: the local camera/file, or a shared phone's stream. */
+export interface SourceView {
+  readonly kind: SourceKind;
+  readonly facing: Facing;
+  readonly ready: boolean;
+  /** Intrinsic size of `element` (what drawImage sees). */
+  readonly width: number;
+  readonly height: number;
+  readonly element: HTMLVideoElement | HTMLImageElement;
+  readonly mirrored: boolean;
+  /** The camera's own resolution: on a watching screen, the phone's rather than the received stream's. */
+  readonly frameSize: readonly [number, number];
+}
+
 /**
  * Where frames come from: the live camera (default), or a photo / video the
  * user picked — handy on a laptop without a second phone around.
  */
-export class FrameSource {
+export class FrameSource implements SourceView {
   kind: SourceKind = 'none';
   facing: Facing = 'environment';
   label = '';
@@ -27,6 +41,15 @@ export class FrameSource {
 
   get height() {
     return this.kind === 'image' ? this.image.naturalHeight : this.video.videoHeight;
+  }
+
+  get frameSize(): [number, number] {
+    return [this.width, this.height];
+  }
+
+  /** The live camera track (null for files). */
+  get track(): MediaStreamTrack | null {
+    return this.stream?.getVideoTracks()[0] ?? null;
   }
 
   get ready() {

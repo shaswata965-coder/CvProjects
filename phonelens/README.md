@@ -6,7 +6,8 @@ into tokens, where each of its 12 layers looks, what its read-out heads attend t
 answer appears, and which parts of the phone the decision rests on. All of it comes from the model's
 real intermediate values.
 
-Everything runs in the browser. Frames never leave the device.
+Everything runs in the browser. Frames never leave the device, unless you choose to
+[share the scan live](#share-live-to-another-screen) with another screen.
 
 ```
 camera ─► EfficientDet-Lite0 ─► square crop ─► SigLIP2 B/16 (open weights) ─────────► 768-d embedding ─► cosine vs 275 phones ─► maker / model / year
@@ -95,6 +96,51 @@ photos of other makers' phones. Live captures from several angles in the same li
 that single photo. Other units of the same model are matched about 20% of the time (usually what you
 want).
 
+## Share live to another screen
+
+**Share live** (top right) shows what the phone is scanning on another screen, such as a laptop, TV or tablet,
+as it happens: the camera with its tracking box and label, the maker / model / year card, and the whole
+*Inside the model* panel, rendered from the phone's real values. A big screen is where that panel has room.
+
+1. On the phone: **Share live → Start sharing**. It shows a QR code, a link and a 6-character code (`K7M-4QX`).
+2. On the other screen: scan the QR code or open the link, or open PhoneLens there and choose **Watch it on this
+   screen** and type the code. The watching screen downloads nothing heavy: only the ≈ 1 MB phone catalogue, which it
+   needs to draw the match map and the logit lens. The phone runs the models.
+3. From the other screen you can **freeze** the frame, switch **Auto-detect / Centre square**, and **flip** the
+   phone's camera. The phone shows who did it. Up to **4 screens** can watch at once. The phone lists them and can
+   remove one, make a **new code** (the old link stops working), or **stop sharing**.
+
+**How it travels.** Phone and screen connect with WebRTC, peer to peer and encrypted:
+
+```
+phone ──camera track (WebRTC video, ≤ 2.5 Mbit/s per screen)──────────────────────────► screen <video>
+      ──data channel: every scanner event (detections, crop, score + internals, evidence)─► same views, replayed
+      ◄─data channel: freeze / resume / mode / flip──────────────────────────────────────
+         pairing only: the free PeerJS server (0.peerjs.com) passes the connection handshake
+```
+
+- Each analysed frame is ≈ 65 KB: the score with the transformer's internals (attention per layer and head,
+  rollout, logit-lens states and token norms, sent as float16 to halve them) plus the crop as JPEG. That is up to
+  ≈ 0.6 MB/s on a fast phone (≈ 9 frames/s), much less on slower ones. A screen that falls behind skips frames
+  rather than lagging. Messages are cut into 16 KB pieces, which every browser's data channel accepts.
+- Photos and video files are shared too (through a canvas copy of them). Switching camera or source swaps the
+  video track without reconnecting.
+- Trained phones go along: the screen receives each trained phone's classifier weights, so its logit lens shows
+  them layer by layer.
+- If the phone reloads, it keeps sharing under the same code and screens reconnect by themselves. A screen
+  that disappears without closing (tab killed, network gone) is dropped after ≈ 15 s, which frees its place.
+- Text from the other device (for example a trained phone's name) can never become HTML on the watching screen.
+
+**Privacy.** Nothing is sent until you press *Start sharing*. While sharing, the *On-device* badge is replaced by
+the sharing button, and the camera's tools show a counter of the screens watching. Anyone with the code or link
+can watch until you stop. Pairing goes through the free [PeerJS](https://peerjs.com) cloud server; it sees the
+connection handshake and the code, not the video or the results. On networks that block direct connections,
+PeerJS's TURN relay forwards the stream, still encrypted.
+
+**Your own pairing / relay servers** (optional, at build time): `VITE_PEER_SERVER=https://peer.example.com:443/myapp`
+points pairing at your own [PeerServer](https://github.com/peers/peerjs-server), and
+`VITE_ICE_SERVERS='[{"urls":"turn:turn.example.com:3478","username":"u","credential":"p"}]'` sets STUN/TURN servers.
+
 ## How it works (and what the panel shows)
 
 | # | Stage | What happens | Live in the panel |
@@ -181,6 +227,8 @@ phonelens/
   public/coi.js              registers it (and reloads once where isolation needs the worker)
   src/lib/                   camera, detector, ONNX worker, preprocessing, classifier, trainer, scanner loop
   src/viz/                   camera overlay, pipeline strip, "inside the model" cards, training studio
+  src/ui/                    result card (shared by the phone and the watching screen)
+  src/share/                 live share: wire protocol, phone side (host), screen side (viewer), dialogs, QR code
 ```
 
 ## Credits & licences
@@ -188,5 +236,6 @@ phonelens/
 - [SigLIP2](https://huggingface.co/google/siglip2-base-patch16-256), Google — Apache-2.0.
 - [EfficientDet-Lite0](https://ai.google.dev/edge/mediapipe/solutions/vision/object_detector) via MediaPipe Tasks — Apache-2.0.
 - [ONNX Runtime Web](https://onnxruntime.ai) — MIT. Plus Jakarta Sans & JetBrains Mono — SIL OFL.
+- [PeerJS](https://peerjs.com) (live share) and [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) — MIT.
 - Benchmark photos: [aiacademy-kg/lalafo-kg-phones](https://huggingface.co/datasets/aiacademy-kg/lalafo-kg-phones) (evaluation only, not included).
 - App code: MIT.

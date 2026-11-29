@@ -1,6 +1,6 @@
 import { displayName } from '../lib/classifier';
-import type { Scanner } from '../lib/scanner';
-import type { FrameSource } from '../lib/source';
+import type { ScanView } from '../lib/scanner';
+import type { SourceView } from '../lib/source';
 import type { Box } from '../lib/types';
 import { C, approach, rrect, surface, text } from './canvas';
 
@@ -18,8 +18,8 @@ export class Overlay {
 
   constructor(
     private canvas: HTMLCanvasElement,
-    private source: FrameSource,
-    private scanner: Scanner,
+    private source: SourceView,
+    private scanner: ScanView,
   ) {}
 
   /** Normalised source box → canvas pixels, honouring object-fit and mirroring. */

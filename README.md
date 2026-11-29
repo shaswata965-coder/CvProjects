@@ -2,7 +2,7 @@
 
 | Project | What it is |
 |---------|------------|
-| [**PhoneLens**](phonelens/) | Live, on-device phone recognition (maker, model, year) from a camera feed, with a real-time view of the vision transformer's internals: attention per layer, read-out heads, a logit lens and an occlusion test. Open-weights SigLIP2 B/16 + EfficientDet-Lite0, running in the browser. |
+| [**PhoneLens**](phonelens/) | Live, on-device phone recognition (maker, model, year) from a camera feed, with a real-time view of the vision transformer's internals: attention per layer, read-out heads, a logit lens and an occlusion test. Open-weights SigLIP2 B/16 + EfficientDet-Lite0, running in the browser. **Share live** streams the camera, the result and the model's internals to up to 4 other screens (WebRTC). |
 
 ## Hosting
 

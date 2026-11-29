@@ -84,6 +84,14 @@ export interface GateReading {
   raw: number;
 }
 
+/** What the views read about trained phones: the local trainer, or a shared phone's copy. */
+export interface TrainerView {
+  readonly labels: ReadonlyMap<string, ClassInfo>;
+  readonly heads: { readonly size: number };
+  readonly shots: { readonly length: number };
+  prob(label: string, e: ArrayLike<number>): number;
+}
+
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   let s = 0;
@@ -110,7 +118,7 @@ const fromB64 = (s: string) => {
   return new Float32Array(u8.buffer);
 };
 
-export class Trainer {
+export class Trainer implements TrainerView {
   readonly labels = new Map<string, TrainLabel>();
   shots: Shot[] = [];
   readonly heads = new Map<string, Head>();

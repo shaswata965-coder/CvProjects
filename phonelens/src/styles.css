@@ -85,7 +85,6 @@ svg {
   height: var(--topbar);
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 16px;
   padding: 0 24px;
 }
@@ -95,6 +94,7 @@ svg {
   align-items: center;
   gap: 12px;
   min-width: 0;
+  margin-right: auto;
 }
 .brand .logo {
   width: 38px;
@@ -1329,6 +1329,7 @@ svg {
     padding: 10px 14px;
   }
   .pills {
+    order: 3;
     width: 100%;
     justify-content: flex-start;
     flex-wrap: nowrap;
@@ -1342,6 +1343,10 @@ svg {
     height: 28px;
     padding: 0 10px;
     font-size: 11.5px;
+  }
+  .share-btn {
+    height: 34px;
+    padding: 0 12px 0 10px;
   }
   .result-card {
     padding: 14px;
@@ -1946,4 +1951,343 @@ em.todo {
   font-weight: 700;
   text-decoration: underline;
   cursor: pointer;
+}
+
+/* ─── Live share ─────────────────────────────────────────────────────────── */
+.pill[hidden] {
+  display: none;
+}
+.share-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px 0 11px;
+  border-radius: 99px;
+  border: 1px solid var(--p-200);
+  background: #fff;
+  color: var(--p-700);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 6px 16px -10px rgba(92, 63, 198, 0.55);
+  transition:
+    background 0.2s,
+    transform 0.15s;
+}
+.share-btn:hover {
+  background: var(--p-50);
+}
+.share-btn:active {
+  transform: scale(0.97);
+}
+.share-btn svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.share-btn[data-state='on'] {
+  background: var(--p-100);
+  border-color: var(--p-300);
+}
+.share-btn[data-state='live'] {
+  background: linear-gradient(135deg, var(--g-500), var(--g-400));
+  border-color: var(--g-500);
+  color: #fff;
+  box-shadow: 0 8px 20px -10px rgba(35, 145, 106, 0.8);
+}
+.share-btn[data-state='live'] svg,
+.share-btn[data-state='on'] svg {
+  animation: blink 1.6s ease-in-out infinite;
+}
+.share-btn[data-state='leave'] {
+  color: var(--ink-2);
+  border-color: var(--border-strong);
+}
+
+.share-tool {
+  position: relative;
+}
+.tool.share-tool svg {
+  stroke: var(--p-500);
+  animation: blink 1.6s ease-in-out infinite;
+}
+.share-tool[data-live='true'] {
+  background: var(--g-50);
+}
+.tool.share-tool[data-live='true'] svg {
+  stroke: var(--g-600);
+  animation: none;
+}
+.share-tool b {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: #ef5b7f;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: 0 0 0 2px #fff;
+}
+.share-tool b[hidden] {
+  display: none;
+}
+
+.start-actions[hidden] {
+  display: none;
+}
+.watch-entry {
+  margin: -8px auto 18px !important;
+  font-size: 13px;
+}
+.cast-art svg {
+  width: 70px;
+  height: 70px;
+  padding: 12px;
+  border-radius: 20px;
+  background: #fff;
+  fill: none;
+  stroke: var(--p-600);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* share dialog */
+.share {
+  width: min(560px, calc(100vw - 24px));
+}
+.share .consent-inner {
+  position: relative;
+}
+.share[data-state='intro'] .sh-live,
+.share[data-state='live'] .sh-intro {
+  display: none;
+}
+.sh-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--p-50);
+  cursor: pointer;
+}
+.sh-close svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.sh-facts li {
+  justify-content: flex-start;
+}
+.sh-facts li::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--g-400);
+}
+.sh-pair {
+  display: grid;
+  grid-template-columns: 172px minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  margin: 8px 0 12px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--p-50);
+  border: 1px solid var(--p-100);
+}
+.sh-qr {
+  width: 172px;
+  aspect-ratio: 1;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+}
+.sh-qr svg {
+  width: 100%;
+  height: 100%;
+}
+.sh-how {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sh-link {
+  margin-bottom: 10px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--p-700);
+  overflow-wrap: anywhere;
+}
+.sh-code {
+  font-family: var(--mono);
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.15;
+  color: var(--ink);
+}
+.sh-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.sh-buttons .btn[hidden] {
+  display: none;
+}
+.sh-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 650;
+  color: var(--ink) !important;
+}
+.sh-status:empty {
+  display: none;
+}
+.sh-status::before {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--p-300);
+  box-shadow: 0 0 0 3px var(--p-100);
+  animation: blink 1.1s ease-in-out infinite;
+}
+.sh-status[data-tone='ready']::before {
+  animation: none;
+  background: var(--p-500);
+}
+.sh-status[data-tone='live']::before {
+  background: var(--g-400);
+  box-shadow: 0 0 0 3px var(--g-100);
+}
+.sh-status[data-tone='error'] {
+  color: #a8385a !important;
+}
+.sh-status[data-tone='error']::before {
+  background: #ef7b96;
+  box-shadow: 0 0 0 3px #fde5eb;
+}
+.sh-viewers {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.sh-viewers:empty {
+  display: none;
+}
+.sh-viewers li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.sh-viewers li::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--p-300);
+  animation: blink 1.1s ease-in-out infinite;
+}
+.sh-viewers li[data-state='live']::before {
+  background: var(--g-400);
+  animation: none;
+}
+.sh-viewers .name {
+  font-weight: 700;
+}
+.sh-viewers small {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.share .consent-actions {
+  flex-wrap: wrap;
+}
+.btn.danger {
+  color: #a8385a;
+  border-color: #fbd0dc;
+}
+.btn.danger:hover {
+  background: #fff0f4;
+}
+.sh-code-input {
+  height: 58px;
+  margin: 4px 0 10px;
+  font-family: var(--mono);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-align: center;
+  text-transform: uppercase;
+}
+.sh-code-input::placeholder {
+  color: var(--p-200);
+}
+#join .error {
+  margin: 0 0 10px !important;
+}
+@media (max-width: 480px) {
+  .sh-pair {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    text-align: center;
+  }
+  .sh-qr {
+    width: min(220px, 100%);
+  }
+  .sh-buttons {
+    justify-content: center;
+  }
+}
+
+/* a screen watching a shared phone: the phone runs the models and the training */
+.watching .train,
+.watching #btn-teach,
+.watching #btn-file,
+.watching .camera-card img {
+  display: none !important;
+}
+.watching .camera-card[data-source='image'] video {
+  display: block;
+  object-fit: contain;
+  background: linear-gradient(140deg, #efeaff, #e3f7ee);
 }

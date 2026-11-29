@@ -41,6 +41,10 @@
           On-device
         </span>
       </div>
+      <button class="share-btn" id="btn-share" type="button" data-state="off" aria-haspopup="dialog" title="Show this scan live on another screen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5H15" /><path d="M3 12a8 8 0 0 1 8 8M3 16a4 4 0 0 1 4 4" /><circle cx="3.6" cy="19.4" r=".6" /></svg>
+        <span id="share-label">Share live</span>
+      </button>
     </header>
 
     <main class="layout">
@@ -59,6 +63,9 @@
               <span id="mode-label">Auto-detect</span>
             </button>
             <div class="tool-group">
+              <button class="tool icon share-tool" id="share-badge" type="button" title="Sharing live: show the code, or stop" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5H15" /><path d="M3 12a8 8 0 0 1 8 8M3 16a4 4 0 0 1 4 4" /><circle cx="3.6" cy="19.4" r=".6" /></svg><b hidden>0</b>
+              </button>
               <button class="tool icon" id="btn-file" type="button" title="Use a photo or video">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="3" /><circle cx="9" cy="10" r="1.6" /><path d="M20.5 15.5l-4.5-4.5-8 8" /></svg>
               </button>
@@ -96,6 +103,9 @@
                 </button>
                 <button id="btn-start-file" class="btn btn-ghost" type="button">Use a photo or video</button>
               </div>
+              <p class="watch-entry">
+                Another phone is sharing? <button type="button" class="linkish" id="btn-watch">Watch it on this screen</button>
+              </p>
               <div class="loaders">
                 <div class="loader" id="load-detector"><span>Phone detector · EfficientDet-Lite0</span><b>…</b><i></i></div>
                 <div class="loader" id="load-encoder"><span>Vision model</span><b>…</b><i></i></div>
@@ -103,6 +113,22 @@
                 <p class="storage-note" id="storage-note"></p>
               </div>
               <p class="error" id="start-error" role="alert" hidden></p>
+            </div>
+          </div>
+
+          <div class="start hidden" id="watch-wait" aria-live="polite">
+            <div class="start-inner">
+              <div class="start-art cast-art" aria-hidden="true">
+                <span class="ring r1"></span><span class="ring r2"></span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5H15" /><path d="M3 12a8 8 0 0 1 8 8M3 16a4 4 0 0 1 4 4" /><circle cx="3.6" cy="19.4" r=".6" /></svg>
+              </div>
+              <h1 id="ww-title">Connecting…</h1>
+              <p id="ww-msg"></p>
+              <p class="error" id="ww-error" role="alert" hidden></p>
+              <div class="start-actions" id="ww-actions" hidden>
+                <button type="button" class="btn btn-primary" id="ww-retry">Try again</button>
+                <a class="btn btn-ghost" href="./">Use PhoneLens on this device</a>
+              </div>
             </div>
           </div>
         </div>
@@ -152,7 +178,7 @@
           <span class="live-dot" id="live-dot">live</span>
         </div>
 
-        <div class="flow-wrap"><canvas id="flow" class="flow" aria-label="Pipeline overview"></canvas></div>
+        <div class="flow-wrap" id="flow-wrap"><canvas id="flow" class="flow" aria-label="Pipeline overview"></canvas></div>
 
         <div class="stages">
           <article class="stage" id="st-capture" data-area="capture">
@@ -395,6 +421,73 @@
         <div class="consent-actions">
           <button class="btn btn-ghost" value="no">Not now</button>
           <button class="btn btn-primary" value="yes" autofocus>Download and keep</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="share" class="consent share" aria-labelledby="sh-title" data-state="intro">
+      <form method="dialog" class="consent-inner">
+        <button class="sh-close" value="close" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+        <div class="consent-art" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5H15" /><path d="M3 12a8 8 0 0 1 8 8M3 16a4 4 0 0 1 4 4" /><circle cx="3.6" cy="19.4" r=".6" /></svg></div>
+        <h3 id="sh-title">Share this scan live</h3>
+
+        <div class="sh-intro">
+          <p>
+            Show what this phone is scanning on another screen, such as a laptop, TV or tablet: the live camera, the result and
+            everything in <b>Inside the model</b>, as it happens. The other screen can freeze the frame, switch mode and flip the camera.
+          </p>
+          <ul class="consent-list sh-facts">
+            <li><span>Video and data go straight to the screens you pair, encrypted by WebRTC.</span></li>
+            <li><span>A free pairing server (<b class="sh-server">0.peerjs.com</b>) only introduces the devices.</span></li>
+            <li><span>Up to 4 screens. Stop any time.</span></li>
+          </ul>
+          <div class="consent-actions">
+            <button class="btn btn-ghost" value="close">Not now</button>
+            <button type="button" class="btn btn-primary" id="sh-start">Start sharing</button>
+          </div>
+        </div>
+
+        <div class="sh-live">
+          <div class="sh-pair">
+            <div class="sh-qr" id="sh-qr"></div>
+            <div class="sh-how">
+              <span class="mini-label">On the other screen, open</span>
+              <a class="sh-link" id="sh-link" target="_blank" rel="noopener"></a>
+              <span class="mini-label">or open PhoneLens there, choose “Watch it on this screen” and enter</span>
+              <strong class="sh-code" id="sh-code">———-———</strong>
+              <div class="sh-buttons">
+                <button type="button" class="btn btn-soft small" id="sh-copy">Copy link</button>
+                <button type="button" class="btn btn-soft small" id="sh-native" hidden>Send link…</button>
+              </div>
+            </div>
+          </div>
+          <p class="sh-status" id="sh-status" data-tone="wait"></p>
+          <ul class="sh-viewers" id="sh-viewers"></ul>
+          <p class="consent-free">
+            Anyone with this code or link can watch while you share. Video goes device to device, or through PeerJS's relay
+            when a network blocks that, encrypted either way.
+          </p>
+          <div class="consent-actions">
+            <button type="button" class="btn btn-ghost small" id="sh-rotate" title="Disconnect every screen and make a new code">New code</button>
+            <button type="button" class="btn btn-ghost small danger" id="sh-stop">Stop sharing</button>
+            <button class="btn btn-primary small" value="close">Done</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="join" class="consent" aria-labelledby="jn-title">
+      <form method="dialog" class="consent-inner" id="join-form">
+        <div class="consent-art" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5H15" /><path d="M3 12a8 8 0 0 1 8 8M3 16a4 4 0 0 1 4 4" /><circle cx="3.6" cy="19.4" r=".6" /></svg></div>
+        <h3 id="jn-title">Watch a phone</h3>
+        <p>On the phone, open PhoneLens and press <b>Share live</b>. Then type the code it shows.</p>
+        <input id="join-code" class="tr-input sh-code-input" placeholder="K7M-4QX" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" aria-label="Sharing code" />
+        <p class="error" id="join-error" role="alert" hidden></p>
+        <div class="consent-actions">
+          <button type="button" class="btn btn-ghost" id="join-cancel">Cancel</button>
+          <button class="btn btn-primary" value="watch">Watch</button>
         </div>
       </form>
     </dialog>

@@ -24,10 +24,14 @@ import {
   storeLoadedFiles,
   usage,
 } from './lib/storage';
-import { Scanner, type ScoreEvent } from './lib/scanner';
+import { Scanner } from './lib/scanner';
 import { FrameSource } from './lib/source';
 import { Trainer } from './lib/trainer';
-import type { ScanState } from './lib/types';
+import { ShareHost } from './share/host';
+import { parseCode, type ControlAction } from './share/protocol';
+import { ShareDialog, setupJoinDialog } from './share/ui';
+import { bootWatch } from './share/watch';
+import { ResultCard } from './ui/result';
 import { Insight } from './viz/insight';
 import { Overlay } from './viz/overlay';
 import { TrainingStudio } from './viz/training';
@@ -45,33 +49,7 @@ const forceThreads = Number(params.get('threads')) || null;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const card = $('camera-card');
-const result = $('result');
 const startError = $('start-error');
-
-const source = new FrameSource($('video') as HTMLVideoElement, $('still') as HTMLImageElement);
-const detector = new Detector();
-const encoder = new Encoder();
-
-const STATE_LABEL: Record<ScanState, string> = {
-  idle: 'Waiting',
-  searching: 'Searching',
-  analysing: 'Analysing',
-  screen: 'Turn it over',
-  identified: 'Identified',
-};
-
-function hint(state: ScanState, mode: 'auto' | 'center') {
-  switch (state) {
-    case 'searching':
-      return mode === 'auto' ? 'Looking for a phone — hold one up, back towards the camera' : 'Place the phone inside the square';
-    case 'analysing':
-      return 'Hold steady…';
-    case 'screen':
-      return 'That’s the screen side — flip the phone to show its back';
-    default:
-      return '';
-  }
-}
 
 function showError(msg: string) {
   startError.textContent = msg;
@@ -126,6 +104,12 @@ function askConsent(modelBytes: number): Promise<boolean> {
 }
 
 async function boot() {
+  const source = new FrameSource($('video') as HTMLVideoElement, $('still') as HTMLImageElement);
+  const detector = new Detector();
+  const encoder = new Encoder();
+  // reported to screens watching a shared scan
+  let detectorStatus: 'loading' | 'ready' | 'error' = 'loading';
+  let encoderStatus: 'loading' | 'ready' | 'error' = 'loading';
   let classifier: Classifier;
   let cfg: Awaited<ReturnType<typeof loadModelConfig>>;
   try {
@@ -177,11 +161,13 @@ async function boot() {
       detectorReady = detector
         .init(forceDelegate)
         .then(() => {
+          detectorStatus = 'ready';
           setLoader('detector', 1, 'ready');
           setPill('detector', 'ready', `Detector · ${detector.delegate}`);
         })
         .catch((e) => {
           console.error(e);
+          detectorStatus = 'error';
           setLoader('detector', 0, 'failed');
           setPill('detector', 'error', 'Detector failed');
           showError(`The phone detector could not load (${e?.message ?? e}). You can still use “Centre” mode.`);
@@ -197,6 +183,7 @@ async function boot() {
         })
         .then((info) => {
           if (!forceDevice) rememberBackend(MODEL_ID, info.device);
+          encoderStatus = 'ready';
           const where = info.device === 'webgpu' ? 'WebGPU' : `WASM ×${info.threads}`;
           setLoader('encoder', 1, `ready · ${where}`);
           setPill('encoder', 'ready', `${label} · ${where}`);
@@ -204,6 +191,7 @@ async function boot() {
         })
         .catch((e) => {
           console.error(e);
+          encoderStatus = 'error';
           setLoader('encoder', 0, 'failed');
           setPill('encoder', 'error', 'Model failed');
           showError(`The vision model could not load (${e?.message ?? e}).`);
@@ -226,8 +214,13 @@ async function boot() {
   const trainer = new Trainer(classifier);
   const scanner = new Scanner(source, detector, encoder, classifier, pre, trainer);
   const insight = new Insight(scanner, source, classifier, cfg, trainer);
-  const studio = new TrainingStudio(trainer, scanner, source, classifier, () => insight.updateTraining());
+  const studio = new TrainingStudio(trainer, scanner, source, classifier, () => {
+    insight.updateTraining();
+    share.trainedChanged();
+  });
   const overlay = new Overlay($('overlay') as HTMLCanvasElement, source, scanner);
+  const results = new ResultCard(scanner, source);
+  const renderResult = (e = scanner.lastScore) => results.render(e);
 
   void renderStorage();
   if (alreadyStored || hasConsent(MODEL_ID)) void loadModels();
@@ -242,58 +235,13 @@ async function boot() {
     setTimeout(() => void ensureModels(), 500);
   }
 
-  // ── result card ───────────────────────────────────────────────────────────
-  const field = (id: string, value: string, p: number | null, sub: string) => {
-    const el = $(id);
-    el.querySelector('strong')!.textContent = value;
-    (el.querySelector('.meter i') as HTMLElement).style.width = `${Math.round((p ?? 0) * 100)}%`;
-    el.querySelector('em')!.textContent = sub;
-  };
-  const conf = (p: number) => `${Math.round(p * 100)}% ${p >= 0.6 ? 'sure' : p >= 0.3 ? 'likely' : 'best guess'}`;
-
-  function renderResult(e: ScoreEvent | null) {
-    const state = scanner.state;
-    result.dataset.state = state;
-    card.dataset.state = state;
-    $('state-chip').textContent = STATE_LABEL[state];
-    const h = hint(state, scanner.mode);
-    $('cam-hint').textContent = h;
-    $('cam-hint').classList.toggle('show', !!h && source.ready && !scanner.paused);
-
-    const id = e?.id;
-    if (!id || state === 'searching' || state === 'idle') {
-      $('result-msg').textContent = source.ready ? hint(state, scanner.mode) || 'Looking…' : 'Start the camera to begin.';
-      if (!id) {
-        field('f-brand', '—', 0, '—');
-        field('f-model', '—', 0, '—');
-        field('f-year', '—', 0, '—');
-        $('alts').innerHTML = '';
-      }
-    } else {
-      field('f-brand', id.brand, id.pBrand, conf(id.pBrand));
-      field('f-model', id.cls.model, id.pModel, conf(id.pModel) + (id.source === 'trained' ? ' · trained' : ''));
-      field('f-year', id.year ?? '—', id.pYear, conf(id.pYear));
-      $('result-msg').textContent =
-        state === 'identified'
-          ? id.source === 'trained'
-            ? `Recognised by your trained classifier: ${displayName(id.cls)}.`
-            : `Looks like the ${displayName(id.cls)}.`
-          : state === 'screen'
-            ? 'Screens all look alike — the back tells phones apart.'
-            : 'Gathering evidence over a few frames…';
-      $('alts').innerHTML = id.alternatives.length
-        ? `<span>Also possible</span>${id.alternatives
-            .map((a) => `<em>${a.cls.model}<small>${Math.round(a.p * 100)}%</small></em>`)
-            .join('')}`
-        : '';
-    }
-    result.dataset.source = id?.source ?? '';
-  }
   scanner.events.on('score', (e) => renderResult(e));
   scanner.events.on('state', () => renderResult(scanner.lastScore));
 
   // ── controls ──────────────────────────────────────────────────────────────
+  let epoch = 0; // bumped for every new source, so watching screens clear too
   const begin = () => {
+    epoch++;
     insight.clear();
     card.dataset.source = source.kind;
     source.video.classList.toggle('mirrored', source.mirrored);
@@ -345,7 +293,7 @@ async function boot() {
     fileInput.value = '';
   });
 
-  $('btn-flip').addEventListener('click', async () => {
+  const flip = async () => {
     try {
       await source.flip();
       source.video.classList.toggle('mirrored', source.mirrored);
@@ -353,14 +301,16 @@ async function boot() {
     } catch (e) {
       toast((e as Error).message);
     }
-  });
+  };
+  $('btn-flip').addEventListener('click', () => void flip());
 
-  $('btn-mode').addEventListener('click', () => {
+  const toggleMode = (quiet = false) => {
     scanner.mode = scanner.mode === 'auto' ? 'center' : 'auto';
     $('mode-label').textContent = scanner.mode === 'auto' ? 'Auto-detect' : 'Centre square';
     scanner.reset();
-    toast(scanner.mode === 'auto' ? 'Auto-detect: the detector finds the phone for you' : 'Centre square: the model looks at the middle of the frame');
-  });
+    if (!quiet) toast(scanner.mode === 'auto' ? 'Auto-detect: the detector finds the phone for you' : 'Centre square: the model looks at the middle of the frame');
+  };
+  $('btn-mode').addEventListener('click', () => toggleMode());
 
   function setPaused(p: boolean) {
     scanner.paused = p;
@@ -382,11 +332,51 @@ async function boot() {
     }
   });
 
+  // ── live share: another screen watches this scan ───────────────────────────
+  const share = new ShareHost(scanner, source, trainer, () => ({
+    modelId: MODEL_ID,
+    source: { kind: source.kind, facing: source.facing, mirrored: source.mirrored, w: source.width, h: source.height, epoch },
+    mode: scanner.mode,
+    paused: scanner.paused,
+    state: scanner.state,
+    canFlip: !$('btn-flip').hidden,
+    detector: { status: detectorStatus, delegate: detectorStatus === 'ready' ? detector.delegate : null },
+    encoder: { status: encoderStatus, label, device: encoder.info?.device ?? null, threads: encoder.info?.threads ?? 0 },
+  }));
+  const shareDialog = new ShareDialog(share, toast);
+  share.onChange = () => shareDialog.render();
+  share.onControl = (action: ControlAction, from) => {
+    if (!source.ready) return;
+    if (action === 'pause' || action === 'resume') {
+      if (scanner.paused === (action === 'pause')) return;
+      setPaused(action === 'pause');
+      toast(`${from.name} ${action === 'pause' ? 'froze the frame' : 'resumed the live view'}`);
+    } else if (action === 'mode') {
+      toggleMode(true);
+      toast(`${from.name} switched to ${scanner.mode === 'auto' ? 'Auto-detect' : 'Centre square'}`);
+    } else if (action === 'flip' && source.kind === 'camera' && !$('btn-flip').hidden) {
+      toast(`${from.name} switched the camera`);
+      void flip();
+    }
+  };
+  // after a reload, keep sharing under the same code so watching screens reconnect
+  if (ShareHost.resumable()) {
+    void share.start();
+    toast('Still sharing live: watching screens reconnect by themselves');
+  }
+  setupJoinDialog();
+
   // ── training ──────────────────────────────────────────────────────────────
   $('btn-teach').addEventListener('click', () => {
     const id = scanner.lastScore?.id;
     studio.open(id ? displayName(id.cls) : undefined);
   });
+  // captures and removed photos change what watching screens show too
+  const studioOnChange = trainer.onChange;
+  trainer.onChange = () => {
+    studioOnChange();
+    share.trainedChanged();
+  };
 
   // ── main loop ─────────────────────────────────────────────────────────────
   const loop = (now: number) => {
@@ -394,10 +384,13 @@ async function boot() {
     overlay.render(now);
     insight.render(now);
     studio.render(now);
+    share.tick(now);
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);
   renderResult(null);
 }
 
-void boot();
+// ?watch=CODE: this screen watches a phone that shares its scan
+if (params.has('watch')) void bootWatch(parseCode(params.get('watch')), MODEL_BASE, EMBEDDINGS);
+else void boot();

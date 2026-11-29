@@ -1,15 +1,17 @@
 import { displayName, type Classifier } from '../lib/classifier';
 import type { ModelConfig } from '../lib/model';
-import { normalize, type Trainer } from '../lib/trainer';
+import { normalize, type TrainerView } from '../lib/trainer';
 import { isPhoneLabel } from '../lib/detector';
-import type { CropEvent, DetectEvent, EvidenceEvent, Scanner, ScoreEvent } from '../lib/scanner';
-import type { FrameSource } from '../lib/source';
+import type { CropEvent, DetectEvent, EvidenceEvent, ScanView, ScoreEvent } from '../lib/scanner';
+import type { SourceView } from '../lib/source';
 import { C, approach, diverging, drawContain, drawCover, mix, rrect, surface, text } from './canvas';
 import { FlowStrip } from './flow';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const pct = (p: number) => `${(p * 100).toFixed(p >= 0.995 ? 0 : 1)}%`;
 const ms = (v: number) => (v >= 100 ? `${v.toFixed(0)} ms` : `${v.toFixed(1)} ms`);
+/** Names can be typed by the user (trained phones), so escape them before building HTML. */
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const EMBED_COLS = 32;
 const LAYER_MS = 650; // auto-play speed of the attention-by-layer view
@@ -81,11 +83,11 @@ export class Insight {
   private years: string[];
 
   constructor(
-    private scanner: Scanner,
-    private source: FrameSource,
+    private scanner: ScanView,
+    private source: SourceView,
     private classifier: Classifier,
     private cfg: ModelConfig,
-    private trainer: Trainer,
+    private trainer: TrainerView,
   ) {
     this.mapSize = new Float32Array(classifier.size);
     this.embedShown = new Float32Array(cfg.dim);
@@ -122,10 +124,8 @@ export class Insight {
       (entries) => entries.forEach((e) => (e.isIntersecting ? this.visible.add(e.target.id) : this.visible.delete(e.target.id))),
       { rootMargin: '80px' },
     );
-    document.querySelectorAll('.stage, .flow-wrap').forEach((el) => {
-      if (!el.id) el.id = 'flow-wrap';
-      io.observe(el);
-    });
+    // only this panel's cards: the training section's cards have no ids
+    document.querySelectorAll('.col-insight .stage, #flow-wrap').forEach((el) => io.observe(el));
 
     scanner.events.on('detect', (e) => this.onDetect(e));
     scanner.events.on('crop', (e) => this.onCrop(e));
@@ -170,7 +170,7 @@ export class Insight {
     this.detect = e;
     this.flow.route(['Camera', 'Detect'], Math.max(e.ms, 60), PURPLE_PKT, 3);
     this.flow.metric('Detect', ms(e.ms));
-    if (this.source.ready) this.flow.metric('Camera', `${this.source.width}×${this.source.height}`);
+    if (this.source.ready) this.flow.metric('Camera', this.source.frameSize.join('×'));
     $('detect-ms').textContent = ms(e.ms);
     const phone = e.detections.filter((d) => isPhoneLabel(d.label)).sort((a, b) => b.score - a.score)[0];
     $('detect-phone').textContent = phone ? `${phone.label} ${pct(phone.score)}` : 'not found';
@@ -216,13 +216,13 @@ export class Insight {
         const first = rows.findIndex((_, l) => rows.slice(l).every((x) => x.pClass > 0.8));
         $('lens-note').innerHTML =
           first >= 0
-            ? `Your trained classifier for <b>${displayName(id.cls)}</b> passes 80% from layer <b>${first + 1}</b> on.`
+            ? `Your trained classifier for <b>${esc(displayName(id.cls))}</b> passes 80% from layer <b>${first + 1}</b> on.`
             : `Your trained classifier only becomes sure in the very last layers.`;
       } else {
         const first = rows.findIndex((_, l) => rows.slice(l).every((x) => x.top === id.index));
         $('lens-note').innerHTML =
           first >= 0
-            ? `<b>${displayName(id.cls)}</b> becomes the top guess at layer <b>${first + 1}</b> and stays there.`
+            ? `<b>${esc(displayName(id.cls))}</b> becomes the top guess at layer <b>${first + 1}</b> and stays there.`
             : `The top guess still changes in the last layer — the model is unsure.`;
       }
       this.lensRows = rows;
@@ -266,7 +266,7 @@ export class Insight {
     this.evidenceCanvas.getContext('2d')!.putImageData(e.image, 0, 0);
     $('evidence-batch').textContent = `${e.done}/${e.passes} passes`;
     $('evidence-ms').textContent = ms(e.ms);
-    $('evidence-note').innerHTML = `Which parts make the model say <b>${e.label}</b>? Each of the ${e.passes} tiles is greyed out in turn and the crop re-encoded; the number is the drop in ${e.unit === 'logit' ? 'your trained classifier’s score' : 'log-probability'}. <span class="g">Green</span> tiles support the answer, <span class="p">purple</span> ones argue against it.`;
+    $('evidence-note').innerHTML = `Which parts make the model say <b>${esc(e.label)}</b>? Each of the ${e.passes} tiles is greyed out in turn and the crop re-encoded; the number is the drop in ${e.unit === 'logit' ? 'your trained classifier’s score' : 'log-probability'}. <span class="g">Green</span> tiles support the answer, <span class="p">purple</span> ones argue against it.`;
     this.flow.metric('Evidence', `${e.done}/${e.passes}`);
   }
 
@@ -275,7 +275,7 @@ export class Insight {
     const chips = (arr: { key: string; p: number }[]) =>
       arr
         .slice(0, 2)
-        .map((b, k) => `<em class="${k === 0 ? 'lead' : ''}">${b.key}<small>${Math.round(b.p * 100)}%</small></em>`)
+        .map((b, k) => `<em class="${k === 0 ? 'lead' : ''}">${esc(b.key)}<small>${Math.round(b.p * 100)}%</small></em>`)
         .join('');
     $('maker-routes').innerHTML = `
       <div><span>via its phones</span>${chips(r.brandsViaModels)}</div>
@@ -286,7 +286,7 @@ export class Insight {
     const rows = r.order.slice(0, 5).map((i, rank) => {
       const c = cls[i];
       return `<li class="${rank === 0 ? 'first' : ''}">
-        <span class="name">${displayName(c)}${c.year ? `<small>${c.year}</small>` : ''}</span>
+        <span class="name">${esc(displayName(c))}${c.year ? `<small>${c.year}</small>` : ''}</span>
         <span class="bar"><i style="width:${(r.smooth[i] * 100).toFixed(1)}%"></i><u style="left:${(r.probs[i] * 100).toFixed(1)}%" title="this frame"></u></span>
         <span class="num">${pct(r.smooth[i])}</span>
         <span class="cos">cos ${r.sims[i].toFixed(3)}</span>
@@ -303,7 +303,7 @@ export class Insight {
           .slice(0, 4)
           .map((g) => {
             const l = this.trainer.labels.get(g.label);
-            return `<div class="tgate ${g.p > 0.5 ? 'open' : ''}"><span class="q">${l ? displayName(l) : g.label}</span>
+            return `<div class="tgate ${g.p > 0.5 ? 'open' : ''}"><span class="q">${esc(l ? displayName(l) : g.label)}</span>
               <span class="gbar"><i style="width:${(g.raw * 100).toFixed(1)}%"></i><u></u></span>
               <span class="gl">P ${Math.round(g.raw * 100)}%${g.p > 0.5 ? ' · <b>match</b>' : ''}</span></div>`;
           })
@@ -382,7 +382,7 @@ export class Insight {
     if (this.sourceReady()) {
       const { width: W, height: H } = this.source;
       drawContain(ctx, this.source.element, W, H, 0, 0, w, h);
-      $('capture-res').textContent = `${W}×${H}`;
+      $('capture-res').textContent = this.source.frameSize.join('×');
       $('capture-tag').textContent = this.source.kind === 'camera' ? (this.source.facing === 'user' ? 'front camera' : 'rear camera') : this.source.kind;
     }
     ctx.restore();

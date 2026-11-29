@@ -118,7 +118,7 @@ interface EvidenceJob {
   ms: number;
 }
 
-type Events = {
+export type ScanEvents = {
   detect: DetectEvent;
   crop: CropEvent;
   score: ScoreEvent;
@@ -136,9 +136,26 @@ const iou = (a: Box, b: Box) => {
   return inter / (a.w * a.h + b.w * b.h - inter || 1);
 };
 
+/**
+ * What the live view and the "Inside the model" panel read from a scanner:
+ * the local one, or (on a screen watching a shared phone) its remote mirror.
+ */
+export interface ScanView {
+  readonly events: Emitter<ScanEvents>;
+  readonly mode: 'auto' | 'center';
+  readonly paused: boolean;
+  readonly state: ScanState;
+  readonly tracked: Box | null;
+  readonly target: Detection | null;
+  readonly lastScore: ScoreEvent | null;
+  readonly detectRate: { readonly hz: number };
+  /** The square the image tower looks at (see Scanner.region). */
+  region(now?: number): Region | null;
+}
+
 /** Orchestrates camera → detector → crop → image tower → identification. */
-export class Scanner {
-  readonly events = new Emitter<Events>();
+export class Scanner implements ScanView {
+  readonly events = new Emitter<ScanEvents>();
   mode: 'auto' | 'center' = 'auto';
   paused = false;
   state: ScanState = 'idle';
