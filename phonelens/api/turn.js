@@ -39,11 +39,16 @@ async function cloudflare() {
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ ttl: TTL_S }),
   });
-  if (r.status === 404)
+  if (r.status === 404) {
+    // describe the value (never show it) so a mix-up is visible: token in the ID variable, extra characters…
+    const shape = /^[0-9a-f]{32}$/i.test(id)
+      ? 'is 32 hex digits, shaped like a key ID, but Cloudflare has no TURN key with it: an SFU App ID, a deleted key, or a stale deployment'
+      : `is ${id.length} characters, not the 32 hex digits of a key ID${id.length > 32 ? ' (is the API token in the ID variable?)' : ''}`;
     throw new RelayError(
       'Cloudflare',
-      'Cloudflare does not know this TURN key (404). CLOUDFLARE_TURN_KEY_ID must be the ID of a TURN key (Realtime → TURN Server → create), not a Serverless SFU App ID.',
+      `Cloudflare does not know this TURN key (404). The CLOUDFLARE_TURN_KEY_ID value ${shape}. Use the Turn Token ID from Realtime → TURN Server, not a Serverless SFU App ID, and redeploy after changing it.`,
     );
+  }
   if (r.status === 401 || r.status === 403)
     throw new RelayError('Cloudflare', `Cloudflare rejected the token (${r.status}). CLOUDFLARE_TURN_KEY_API_TOKEN must be the API token shown when the TURN key was created, not an SFU App Secret.`);
   if (!r.ok) throw new RelayError('Cloudflare', `Cloudflare answered ${r.status}.`);
