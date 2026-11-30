@@ -27,7 +27,11 @@ export interface IceSetup {
   config: RTCConfiguration;
   /** Who provides the relay ("Cloudflare", "Metered", "TURN server"), or null when none is set up. */
   relay: string | null;
+  /** A relay is set up but its credentials could not be obtained: why (e.g. a wrong key). */
+  relayError: string | null;
 }
+
+type Fetched = { servers: RTCIceServer[]; provider: string } | { provider: string | null; error: string } | null;
 
 /** TURN REST credentials: username "expiry:name", password base64(HMAC-SHA1(secret, username)). */
 async function sharedSecretCredentials(urls: string[], secret: string): Promise<RTCIceServer> {
@@ -44,15 +48,20 @@ const urlsOf = (s: RTCIceServer) => (Array.isArray(s.urls) ? s.urls : [s.urls]);
 const hasTurn = (servers: RTCIceServer[]) => servers.some((s) => urlsOf(s).some((u) => /^turns?:/i.test(u)));
 
 /** Short-lived relay credentials from an endpoint, or null when there is none (404, 204, offline…). */
-async function fetchCredentials(): Promise<{ servers: RTCIceServer[]; provider: string } | null> {
+async function fetchCredentials(): Promise<Fetched> {
   const own = !env.VITE_TURN_CREDENTIALS_URL;
   const url = env.VITE_TURN_CREDENTIALS_URL || new URL(`${env.BASE_URL}api/turn`, location.href).href;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 5000);
   try {
     const r = await fetch(url, { cache: 'no-store', signal: ctl.signal });
-    if (!r.ok || r.status === 204 || !/json/.test(r.headers.get('content-type') ?? '')) return null;
+    if (r.status === 204 || r.status === 404 || !/json/.test(r.headers.get('content-type') ?? '')) return null; // none set up
     const j: unknown = await r.json();
+    if (!r.ok) {
+      // set up, but not working: api/turn.js says why ({ provider, error })
+      const { provider, error } = (j ?? {}) as { provider?: unknown; error?: unknown };
+      return { provider: typeof provider === 'string' ? provider.slice(0, 24) : null, error: typeof error === 'string' ? error.slice(0, 300) : `The relay setup answered ${r.status}.` };
+    }
     // Metered answers with an array, api/turn.js with { iceServers, provider }
     const list = Array.isArray(j) ? j : (j as { iceServers?: unknown })?.iceServers;
     const servers = Array.isArray(list) ? list.filter(isServer) : [];
@@ -73,15 +82,18 @@ export async function iceSetup(): Promise<IceSetup> {
   const iceTransportPolicy: RTCIceTransportPolicy = forceRelay() ? 'relay' : 'all';
   if (env.VITE_ICE_SERVERS) {
     const iceServers = JSON.parse(env.VITE_ICE_SERVERS) as RTCIceServer[];
-    return { config: { iceServers, iceTransportPolicy }, relay: hasTurn(iceServers) ? 'TURN server' : null };
+    return { config: { iceServers, iceTransportPolicy }, relay: hasTurn(iceServers) ? 'TURN server' : null, relayError: null };
   }
   const fetched = await fetchCredentials();
-  if (fetched) return { config: { iceServers: [...STUN, ...fetched.servers], iceTransportPolicy }, relay: fetched.provider };
+  if (fetched && 'servers' in fetched)
+    return { config: { iceServers: [...STUN, ...fetched.servers], iceTransportPolicy }, relay: fetched.provider, relayError: null };
   if (env.VITE_TURN_URLS && env.VITE_TURN_SECRET) {
     const urls = env.VITE_TURN_URLS.split(',').map((u) => u.trim()).filter(Boolean);
-    return { config: { iceServers: [...STUN, await sharedSecretCredentials(urls, env.VITE_TURN_SECRET)], iceTransportPolicy }, relay: 'TURN server' };
+    const relay = await sharedSecretCredentials(urls, env.VITE_TURN_SECRET);
+    return { config: { iceServers: [...STUN, relay], iceTransportPolicy }, relay: 'TURN server', relayError: null };
   }
-  return { config: { iceServers: STUN, iceTransportPolicy }, relay: null };
+  if (fetched) return { config: { iceServers: STUN, iceTransportPolicy }, relay: fetched.provider ?? 'relay', relayError: fetched.error };
+  return { config: { iceServers: STUN, iceTransportPolicy }, relay: null, relayError: null };
 }
 
 /**

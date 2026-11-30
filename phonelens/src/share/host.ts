@@ -85,7 +85,9 @@ export class ShareHost {
   /** Who provides the relay for screens on networks that block a direct path (null: none set up). */
   relay: string | null = null;
   /** Whether this phone can actually get an address on that relay. */
-  relayCheck: 'none' | 'checking' | 'ok' | 'unreachable' = 'none';
+  relayCheck: 'none' | 'checking' | 'ok' | 'unreachable' | 'broken' = 'none';
+  /** Why a relay that is set up gives no credentials (wrong key…). */
+  relayError: string | null = null;
   /** Problem with the pairing server (sharing with screens already connected continues). */
   error: string | null = null;
   onChange: () => void = () => {};
@@ -182,8 +184,9 @@ export class ShareHost {
       let ice;
       ({ peer, ice } = await createPeer(peerIdFor(code)));
       this.relay = ice.relay;
-      this.relayCheck = ice.relay ? 'checking' : 'none';
-      if (ice.relay)
+      this.relayError = ice.relayError;
+      this.relayCheck = ice.relayError ? 'broken' : ice.relay ? 'checking' : 'none';
+      if (ice.relay && !ice.relayError)
         void relayWorks(ice.config).then((ok) => {
           if (this.peer !== peer && this.peer !== null) return;
           this.relayCheck = ok ? 'ok' : 'unreachable';

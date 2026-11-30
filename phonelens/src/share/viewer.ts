@@ -144,7 +144,8 @@ export class ShareViewer {
   route: Route | null = null;
   /** Who provides the relay (null: none set up), and whether this screen can reach it. */
   relay: string | null = null;
-  relayCheck: 'none' | 'checking' | 'ok' | 'unreachable' = 'none';
+  relayCheck: 'none' | 'checking' | 'ok' | 'unreachable' | 'broken' = 'none';
+  relayError: string | null = null;
   readonly scanner = new RemoteScanner();
   readonly source: RemoteSource;
   readonly trainer = new RemoteTrainer();
@@ -181,8 +182,9 @@ export class ShareViewer {
       ({ peer, ice } = await createPeer(`phonelens-v1-w-${rnd}`));
       if (!this.relay) {
         this.relay = ice.relay;
-        this.relayCheck = ice.relay ? 'checking' : 'none';
-        if (ice.relay)
+        this.relayError = ice.relayError;
+        this.relayCheck = ice.relayError ? 'broken' : ice.relay ? 'checking' : 'none';
+        if (ice.relay && !ice.relayError)
           void relayWorks(ice.config).then((ok) => {
             this.relayCheck = ok ? 'ok' : 'unreachable';
             this.onChange();
@@ -326,6 +328,7 @@ export class ShareViewer {
   private noRoute(): string {
     if (!this.relay)
       return 'These two networks block a direct connection, and no relay server is set up for this site, so they cannot connect. Use the same network, or set up a relay (README → “Different networks”).';
+    if (this.relayCheck === 'broken') return `A direct connection is blocked, and the relay server (${this.relay}) is set up but not working: ${this.relayError}`;
     if (this.relayCheck === 'unreachable') return `A direct connection is blocked, and this screen cannot reach the relay server (${this.relay}). Check the relay's setup.`;
     return `Neither a direct route nor the relay (${this.relay}) worked this time.`;
   }

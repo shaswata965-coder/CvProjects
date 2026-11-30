@@ -136,7 +136,7 @@ hands short-lived credentials to the app; keys stay on the server:
 
 | Relay | Environment variables | Free allowance |
 |---|---|---|
-| **Cloudflare TURN** (recommended): dashboard → *Realtime → TURN* → create a key | `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | 1,000 GB a month, then $0.05/GB |
+| **Cloudflare TURN** (recommended): dashboard → *Realtime → TURN Server* → create a TURN key (a *Serverless SFU* app's App ID / Secret won't work) | `CLOUDFLARE_TURN_KEY_ID`, `CLOUDFLARE_TURN_KEY_API_TOKEN` | 1,000 GB a month, then $0.05/GB |
 | Metered: free account → TURN credentials | `METERED_TURN_APP` (the `<app>` in `<app>.metered.live`), `METERED_TURN_API_KEY` | 20 GB a month |
 | Any TURN server with fixed credentials (your coturn, ExpressTURN, …) | `TURN_URLS` (comma-separated `turn:`/`turns:` URLs), `TURN_USERNAME`, `TURN_CREDENTIAL` | — |
 
@@ -147,7 +147,9 @@ takes it from the repository variable `TURN_CREDENTIALS_URL`; e.g. Metered's
 fixed `VITE_ICE_SERVERS='[…]'` list (replaces everything, STUN included).
 
 **Checking it.** When sharing starts, the phone tests whether it can get an address on the relay and the share
-dialog says *Relay ready (Cloudflare)*, *can't reach the relay server*, or *No relay server is set up*. A watching
+dialog says *Relay ready (Cloudflare)*, *can't reach the relay server*, *set up but not working* with the reason (for
+example Cloudflare not knowing the key: an SFU App ID instead of a TURN key ID), or *No relay server is set up*.
+Changed environment variables take effect only after a redeploy. Values are trimmed, so pasted spaces don't matter. A watching
 screen shows each step (*Reaching the pairing server*, *Looking for the phone*, *Found the phone. Connecting…*) and,
 if two devices find each other but can't connect, why: no relay set up, relay unreachable, or both routes failed.
 Add `?relay=1` to the phone's or the screen's address to force the relay route, the way two devices behind
